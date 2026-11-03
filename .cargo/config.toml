@@ -1,0 +1,7 @@
+[env]
+# ts-rs writes the TypeScript bindings for API types here (`cargo test`).
+TS_RS_EXPORT_DIR = { value = "web/src/api/generated", relative = true }
+
+[alias]
+# Release build for the Pi. glibc 2.41 is Trixie's; zigbuild links against it.
+pi = "zigbuild --release --target aarch64-unknown-linux-gnu.2.41"

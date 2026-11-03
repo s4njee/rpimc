@@ -1,0 +1,7 @@
+/target/
+/web/node_modules/
+/web/dist/
+/spike/fixtures/
+/spike/results/
+*.log
+__pycache__/

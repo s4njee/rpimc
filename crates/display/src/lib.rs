@@ -1,0 +1,15 @@
+//! Display ownership on the Pi.
+//!
+//! cage (a Wayland kiosk compositor) owns the screen and runs Chromium with
+//! the UI. SDR video plays as a second Wayland window inside cage. HDR video
+//! needs mpv to drive KMS itself, so the [`Supervisor`] can release the
+//! display (stop cage, wait until nobody is DRM master) and restore it. It
+//! also restarts cage if it dies. Measured in `spike/README.md`.
+
+mod cage;
+mod drm_master;
+mod supervisor;
+
+pub use cage::CageConfig;
+pub use drm_master::{card_for_connector, display_free, wait_display_free};
+pub use supervisor::{DisplayMode, Supervisor};

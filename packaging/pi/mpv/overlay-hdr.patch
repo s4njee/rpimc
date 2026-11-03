@@ -1,0 +1,51 @@
+diff --git a/video/out/gpu/video.c b/video/out/gpu/video.c
+index 5796ef1..19525c5 100644
+--- a/video/out/gpu/video.c
++++ b/video/out/gpu/video.c
+@@ -3420,8 +3420,21 @@ void gl_video_render_frame(struct gl_video *p, struct vo_frame *frame,
+                                                 &p->src_rect, &p->dst_rect,
+                                                 frame->frame_id != p->image.id);
+ 
+-        if (frame->current)
++        if (frame->current) {
+             p->osd_pts = frame->current->pts;
++            // The overlay plane shows decoded frames without colour
++            // management, so pass_colormanage() never sets target_params.
++            // Report the source colorimetry instead, so the DRM context can
++            // signal HDR (BT.2020 colorspace, HDR_OUTPUT_METADATA).
++            p->target_params = (struct mp_image_params){
++                .imgfmt_name = "drm_prime",
++                .w = mp_rect_w(p->dst_rect),
++                .h = mp_rect_h(p->dst_rect),
++                .color = frame->current->params.color,
++                .repr = frame->current->params.repr,
++                .rotate = p->image_params.rotate,
++            };
++        }
+ 
+         // Disable GL rendering
+         has_frame = false;
+diff --git a/video/out/hwdec/hwdec_drmprime_overlay.c b/video/out/hwdec/hwdec_drmprime_overlay.c
+index 61514f8..7815617 100644
+--- a/video/out/hwdec/hwdec_drmprime_overlay.c
++++ b/video/out/hwdec/hwdec_drmprime_overlay.c
+@@ -204,6 +204,19 @@ static int overlay_frame(struct ra_hwdec *hw, struct mp_image *hw_image,
+                 drm_object_set_property(request, p->ctx->drmprime_video_plane, "CRTC_W",  dstw);
+                 drm_object_set_property(request, p->ctx->drmprime_video_plane, "CRTC_H",  dsth);
+                 drm_object_set_property(request, p->ctx->drmprime_video_plane, "ZPOS",    0);
++
++                // The plane does the YUV to RGB conversion: give it the
++                // source matrix and range (DRM enum values: BT.601/709/2020
++                // = 0/1/2, limited/full = 0/1). Planes without these
++                // properties ignore them.
++                const struct pl_color_repr *repr = &hw_image->params.repr;
++                uint64_t encoding = repr->sys == PL_COLOR_SYSTEM_BT_2020_NC ? 2 :
++                                    repr->sys == PL_COLOR_SYSTEM_BT_601 ? 0 : 1;
++                drm_object_set_property(request, p->ctx->drmprime_video_plane,
++                                        "COLOR_ENCODING", encoding);
++                drm_object_set_property(request, p->ctx->drmprime_video_plane,
++                                        "COLOR_RANGE",
++                                        repr->levels == PL_COLOR_LEVELS_FULL ? 1 : 0);
+             } else {
+                 ret = drmModeSetPlane(p->ctx->fd, p->ctx->drmprime_video_plane->id, p->ctx->crtc->id, next_frame.fb.fb_id, 0,
+                                       MP_ALIGN_DOWN(p->dst.x0, 2), MP_ALIGN_DOWN(p->dst.y0, 2), dstw, dsth,

@@ -1,0 +1,70 @@
+{
+  "_comment": "Player profiles. {file} is the clip, {ipc} the mpv socket. handoff=true stops the webview for playback and restarts it after (setup A, bare KMS). handoff=false plays on top of the webview (dev, or setup B under cage). Pi flags come from ~/Projects/xbmc/atrium/packaging/pi/VERIFIED.md.",
+
+  "dev": {
+    "kind": "mpv",
+    "handoff": false,
+    "cmd": ["mpv", "--fs", "--hwdec=auto", "--no-osc", "--input-ipc-server={ipc}", "{file}"]
+  },
+
+  "dev-handoff": {
+    "kind": "mpv",
+    "handoff": true,
+    "cmd": ["mpv", "--fs", "--hwdec=auto", "--no-osc", "--input-ipc-server={ipc}", "{file}"]
+  },
+
+  "mpv-drm-copy": {
+    "_note": "Atrium's best measured mpv path: 45% drops on 4K25 HEVC10, clean at 1080p.",
+    "kind": "mpv",
+    "handoff": true,
+    "cmd": ["mpv", "--vo=drm", "--hwdec=drm-copy", "--ao=pipewire", "--no-osc",
+            "--input-ipc-server={ipc}", "{file}"]
+  },
+
+  "mpv-drmprime-overlay": {
+    "_note": "Planes swapped as Atrium found works, but stock Debian mpv: plays, no HDR metadata. See mpv-hdr-plane.",
+    "kind": "mpv",
+    "handoff": true,
+    "cmd": ["mpv", "--vo=gpu", "--gpu-context=drm", "--hwdec=drm,v4l2m2m",
+            "--gpu-hwdec-interop=drmprime-overlay", "--drm-drmprime-video-plane=primary",
+            "--drm-draw-plane=overlay", "--ao=pipewire", "--no-osc",
+            "--input-ipc-server={ipc}", "{file}"]
+  },
+
+  "mpv-dmabuf-wayland": {
+    "_note": "Setup B: mpv as a Wayland client above the webview; decoded frames go to the compositor untouched. Never measured in Atrium.",
+    "kind": "mpv",
+    "handoff": false,
+    "env": {"WAYLAND_DISPLAY": "wayland-0"},
+    "cmd": ["mpv", "--vo=dmabuf-wayland", "--hwdec=drm", "--fs", "--ao=pipewire", "--no-osc",
+            "--input-ipc-server={ipc}", "{file}"]
+  },
+
+  "mpv-hdr-wayland": {
+    "_note": "HDR inside cage: stock mpv asks the compositor for HDR through wp_color_management_v1 (--target-colorspace-hint). Only works if cage exposes that protocol.",
+    "kind": "mpv",
+    "handoff": false,
+    "env": {"WAYLAND_DISPLAY": "wayland-0"},
+    "cmd": ["mpv", "--vo=gpu-next", "--hwdec=drm", "--target-colorspace-hint=yes", "--fs",
+            "--ao=pipewire", "--no-osc", "--input-ipc-server={ipc}", "{file}"]
+  },
+
+  "mpv-hdr-plane": {
+    "_note": "Atrium's working 4K HDR path: mpv 0.40 + overlay-hdr.patch, built into /opt/mpv-dev by scripts/mpv-build.sh (copied from Atrium). The mode matches the clip's own rate; max bpc is raised first for 12-bit.",
+    "kind": "mpv",
+    "handoff": true,
+    "pre": [["sudo", "-n", "scripts/set-max-bpc.sh", "HDMI-A-1", "12"]],
+    "cmd": ["/opt/mpv-dev/bin/mpv", "--vo=gpu", "--gpu-context=drm", "--hwdec=drm",
+            "--gpu-hwdec-interop=drmprime-overlay", "--drm-drmprime-video-plane=primary",
+            "--drm-draw-plane=overlay", "--drm-connector=HDMI-A-1", "--drm-mode={mode}",
+            "--ao=pipewire", "--no-osc", "--input-ipc-server={ipc}", "{file}"]
+  },
+
+  "kodi-gbm": {
+    "_note": "Kodi standalone on GBM; Atrium has since deprecated Kodi playback in favour of the patched mpv plane path. Kodi's TCP JSON-RPC (9090) must allow local control, which is Kodi's default.",
+    "kind": "kodi",
+    "handoff": true,
+    "rpc_port": 9090,
+    "cmd": ["kodi", "--standalone", "--windowing=gbm", "--audio-backend=pipewire"]
+  }
+}

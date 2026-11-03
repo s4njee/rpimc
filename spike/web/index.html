@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en" data-theme="atrium">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rpimc spike</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="rail" data-region="rail" data-exit-right="grid">
+      <div class="logo">r</div>
+      <div class="rail-item" data-focusable data-action="noop"><span class="icon">⌂</span><span>Home</span></div>
+      <div class="rail-item active" data-focusable data-action="noop" data-focus-default><span class="icon">▶</span><span>Movies</span></div>
+      <div class="rail-item" data-focusable data-action="noop"><span class="icon">▤</span><span>Shows</span></div>
+      <div class="rail-item" data-focusable data-action="noop"><span class="icon">♪</span><span>Music</span></div>
+      <div class="rail-item" data-focusable data-action="theme"><span class="icon">◐</span><span>Theme</span></div>
+    </nav>
+
+    <main class="movies">
+      <header class="page-head">
+        <div>
+          <h1>Movies</h1>
+          <div class="sub"><span id="count">…</span> · <span id="host"></span></div>
+        </div>
+        <div class="head-right">
+          <div class="profile" data-focusable data-action="profile" data-region="head">
+            Player <strong id="profile">…</strong>
+          </div>
+          <div class="clock" id="clock"></div>
+        </div>
+      </header>
+
+      <div class="chips" data-region="chips">
+        <div class="chip active" data-focusable data-action="chip">All</div>
+        <div class="chip" data-focusable data-action="chip">Test clips</div>
+        <div class="chip" data-focusable data-action="chip">4K</div>
+        <div class="chip" data-focusable data-action="chip">Recently added</div>
+        <div class="chip" data-focusable data-action="bench">Run benchmark</div>
+      </div>
+
+      <div class="viewport">
+        <div class="grid" id="grid" data-region="grid"></div>
+      </div>
+    </main>
+  </div>
+
+  <footer class="hints">
+    <span><kbd>A</kbd> Play</span>
+    <span><kbd>B</kbd> Stop</span>
+    <span><kbd>P</kbd> Player</span>
+    <span><kbd>T</kbd> Theme</span>
+    <span><kbd>F</kbd> FPS</span>
+    <span><kbd>G</kbd> Benchmark</span>
+  </footer>
+
+  <div class="hud" id="hud" hidden></div>
+  <div class="toast" id="toast" hidden></div>
+  <div class="now-playing" id="now-playing" hidden>
+    <div class="np-eyebrow">NOW PLAYING</div>
+    <div class="np-title" id="np-title"></div>
+    <div class="np-stats" id="np-stats"></div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

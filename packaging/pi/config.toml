@@ -1,0 +1,16 @@
+# rpimc on the Pi: ~/.config/rpimc/config.toml (installed by tools/deploy.sh
+# when absent; edit it there, deploys never overwrite it).
+
+[server]
+listen = "0.0.0.0:8787"
+web_dir = "@HOME@/rpimc/web"
+
+[display]
+mode = "cage"
+
+[display.cage]
+connector = "HDMI-A-1"
+# 4K output at Wayland scale 2: Chromium renders the 1080p layout and cage
+# upscales it (spike: 56.5 fps vs 43 fps rendering at 4K).
+output_mode = "3840x2160@60"
+scale = 2

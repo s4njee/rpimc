@@ -1,0 +1,76 @@
+/* Themes are token sets. The built-in default transcribes the Atrium handoff
+   (design/atrium-handoff.md); "ember" proves a swap changes palette, radii,
+   density and focus treatment with no component changes. Screens read only
+   these variables, never a literal colour or size. */
+
+:root[data-theme='atrium'] {
+  --bg: #100e0f;
+  --chrome: #0b0a0a;
+  --panel: #191617;
+  --accent: #153185;
+  --accent-ring: #3d60c4;
+  --accent-text: #9db2e8;
+  --accent-surface: rgba(21, 49, 133, 0.42);
+  --accent-surface-border: rgba(61, 96, 196, 0.75);
+  --ink: #f2efee;
+  --ink-high: #e2dedc;
+  --ink-secondary: #cfcac8;
+  --ink-body: #b8b1af;
+  --ink-muted: #8e8785;
+  --ink-faint: #6d6665;
+  --on-accent: #fff;
+  --hairline: rgba(255, 255, 255, 0.06);
+  --chip-fill: rgba(255, 255, 255, 0.06);
+  --chip-border: rgba(255, 255, 255, 0.12);
+  --keycap-border: rgba(255, 255, 255, 0.2);
+  --placeholder: #221e20;
+  --font: Archivo, system-ui, sans-serif;
+  --radius-card: 10px;
+  --radius-nav: 16px;
+  --radius-logo: 12px;
+  --focus-width: 4px;
+  --focus-offset: 5px;
+  --focus-scale: 1;
+  --columns: 7;
+  --gap: 28px;
+  --row-gap: 40px;
+  --gutter: 72px;
+  --top: 56px;
+  --rail-width: 148px;
+}
+
+:root[data-theme='ember'] {
+  --bg: #17110c;
+  --chrome: #100b07;
+  --panel: #20170f;
+  --accent: #b4521d;
+  --accent-ring: #f08a45;
+  --accent-text: #f5b98d;
+  --accent-surface: rgba(180, 82, 29, 0.35);
+  --accent-surface-border: rgba(240, 138, 69, 0.7);
+  --ink: #fbf3ec;
+  --ink-high: #eadfd5;
+  --ink-secondary: #d8c8ba;
+  --ink-body: #c4b4a6;
+  --ink-muted: #998677;
+  --ink-faint: #75665a;
+  --on-accent: #fff;
+  --hairline: rgba(255, 255, 255, 0.07);
+  --chip-fill: rgba(255, 255, 255, 0.07);
+  --chip-border: rgba(255, 255, 255, 0.14);
+  --keycap-border: rgba(255, 255, 255, 0.22);
+  --placeholder: #2a1f17;
+  --font: Archivo, system-ui, sans-serif;
+  --radius-card: 22px;
+  --radius-nav: 999px;
+  --radius-logo: 50%;
+  --focus-width: 3px;
+  --focus-offset: 3px;
+  --focus-scale: 1.07;
+  --columns: 6;
+  --gap: 36px;
+  --row-gap: 40px;
+  --gutter: 72px;
+  --top: 56px;
+  --rail-width: 148px;
+}

@@ -1,0 +1,4 @@
+results/
+fixtures/
+*.log
+__pycache__/

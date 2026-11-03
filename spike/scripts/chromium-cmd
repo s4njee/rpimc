@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Prints the Chromium kiosk command for UI_CMD (Wayland, under cage).
+#
+#   MODE=3840x2160@60 SCALE=2   4K output, UI rendered at 1080p and upscaled by
+#                               cage, video still 4K native (the measured best)
+#   MODE=1920x1080@60           1080p output (the TV scales everything)
+#   (neither)                   whatever mode cage picked, UI at native size
+#
+# --force-device-scale-factor=1 keeps Chromium rendering at 1x even on a
+# scale-2 output; native 4K rendering managed only ~43 fps on the Pi 5.
+# The URL is single-quoted: the query string carries '&'.
+cmd="chromium --kiosk --ozone-platform=wayland --force-device-scale-factor=1 --no-first-run --noerrdialogs --disable-infobars --password-store=basic '{url}${QUERY:-}'"
+if [[ -n ${MODE:-} ]]; then
+  echo "sh -c \"wlr-randr --output ${OUTPUT:-HDMI-A-1} --mode $MODE --scale ${SCALE:-1}; exec $cmd\""
+else
+  echo "$cmd"
+fi

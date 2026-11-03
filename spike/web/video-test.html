@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>rpimc video test</title>
+  <!-- Plays a clip with the webview's own <video> element (GStreamer in WPE,
+       FFmpeg in Chromium) and reports getVideoPlaybackQuality(), to see
+       whether the webview alone can decode on the Pi. Open as
+       /video-test.html?id=0 (library ids; the real clips come first). -->
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; color: #8f8; overflow: hidden; }
+    video { width: 100%; height: 100%; object-fit: contain; }
+    #stats { position: fixed; top: 20px; left: 20px; padding: 12px 18px; background: rgba(0,0,0,.7);
+             font: 600 22px/1.4 ui-monospace, monospace; white-space: pre; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <video id="v" autoplay muted playsinline></video>
+  <div id="stats">loading…</div>
+  <script>
+    const id = Number(new URLSearchParams(location.search).get('id') || 0);
+    const v = document.getElementById('v');
+    const stats = document.getElementById('stats');
+    v.src = `/media/${id}`;
+    let warm = null, startWall = null;
+    const timer = setInterval(() => {
+      const q = v.getVideoPlaybackQuality?.() ?? {};
+      if (startWall === null && v.currentTime > 0) startWall = performance.now();
+      if (warm === null && startWall !== null && performance.now() - startWall > 5000) {
+        warm = { t: performance.now(), pos: v.currentTime, total: q.totalVideoFrames, dropped: q.droppedVideoFrames };
+      }
+      stats.textContent = `${v.videoWidth}×${v.videoHeight}  t=${v.currentTime.toFixed(1)}s\n` +
+        `frames ${q.totalVideoFrames ?? '?'}  dropped ${q.droppedVideoFrames ?? '?'}` +
+        (v.error ? `\nerror ${v.error.code} ${v.error.message}` : '');
+    }, 500);
+    function report(extra = {}) {
+      clearInterval(timer);
+      const q = v.getVideoPlaybackQuality?.() ?? {};
+      const out = { ua: navigator.userAgent, id, src: v.currentSrc, width: v.videoWidth, height: v.videoHeight,
+                    total_frames: q.totalVideoFrames, dropped_frames: q.droppedVideoFrames,
+                    error: v.error ? `${v.error.code} ${v.error.message}` : null, ...extra };
+      if (warm) {
+        const wall = (performance.now() - warm.t) / 1000;
+        out.speed = +((v.currentTime - warm.pos) / wall).toFixed(3);
+        out.window_frames = q.totalVideoFrames - warm.total;
+        out.window_drops = q.droppedVideoFrames - warm.dropped;
+      }
+      fetch('/api/video-test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(out) });
+      stats.textContent += '\nreported';
+    }
+    v.addEventListener('ended', () => report());
+    v.addEventListener('error', () => report());
+    addEventListener('keydown', (e) => { if (e.key === 'Escape' || e.key === 'Backspace') { report({ stopped: true }); location.href = '/'; } });
+  </script>
+</body>
+</html>
