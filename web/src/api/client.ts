@@ -6,6 +6,8 @@ import type { MovieCard } from './generated/MovieCard';
 import type { MovieDetail } from './generated/MovieDetail';
 import type { PlayResponse } from './generated/PlayResponse';
 import type { ReadyReport } from './generated/ReadyReport';
+import type { SeriesCard } from './generated/SeriesCard';
+import type { SeriesDetail } from './generated/SeriesDetail';
 
 /** The server's error body, surfaced with its message. */
 export class ApiError extends Error {}
@@ -46,6 +48,13 @@ export const api = {
   match: (id: number, tmdbId: number) => post<MatchResponse>(`/api/movies/${id}/match`, { tmdb_id: tmdbId }),
   refresh: (id: number) => post<void>(`/api/movies/${id}/refresh`),
   rescan: () => post<void>('/api/library/scan'),
+  series: (kind: 'shows' | 'anime') => request<SeriesCard[]>(`/api/${kind}`),
+  seriesDetail: (id: number) => request<SeriesDetail>(`/api/series/${id}`),
+  seriesPosterUrl: (id: number) => `/api/series/${id}/poster`,
+  seriesBackdropUrl: (id: number) => `/api/series/${id}/backdrop`,
+  playEpisode: (id: number, fromStart: boolean) =>
+    post<PlayResponse>(`/api/episodes/${id}/play`, { from_start: fromStart, file_id: null }),
+  setEpisodeWatched: (id: number, watched: boolean) => post<void>(`/api/episodes/${id}/watched`, { watched }),
   /** Tells the backend the page is up; the HDR handoff waits on this. */
   ready: (report: ReadyReport) => post('/api/ui/ready', report),
   bench: (result: unknown) => post('/api/bench', result),

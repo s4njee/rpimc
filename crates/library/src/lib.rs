@@ -5,10 +5,13 @@
 
 mod art;
 mod db;
+pub mod episodes;
 mod meta;
 pub mod names;
 pub mod probe;
 mod scan;
+mod series;
+mod series_scan;
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +26,7 @@ pub use meta::{
 };
 pub use probe::Probe;
 pub use scan::ScanStats;
+pub use series::{EpisodeEntry, Item, SeasonEntry, SeriesCard, SeriesDetail};
 
 use crate::db::Db;
 
@@ -36,7 +40,7 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Movies => "movies",
             Self::Shows => "shows",
@@ -209,9 +213,6 @@ impl Library {
 
     /// Scans one source. `progress` gets the running count of entries walked.
     pub fn scan(&self, source: &Source, progress: impl FnMut(u32)) -> Result<ScanStats> {
-        if source.kind != SourceKind::Movies {
-            bail!("scanning {:?} sources arrives with M3", source.kind);
-        }
         // An unmounted share leaves an empty folder: scanning it would mark
         // every film missing. Discovered shares must be mount points.
         if source.origin == "zeroconf" && !is_mount_point(Path::new(&source.path)) {
@@ -219,7 +220,21 @@ impl Library {
         }
         let mut conn = self.db.lock();
         let tx = conn.transaction()?;
-        let mut stats = scan::scan_movies(&tx, source.id, Path::new(&source.path), progress)?;
+        let root = Path::new(&source.path);
+        let rules: i64 = tx.query_row(
+            "SELECT name_rules FROM source WHERE id = ?1",
+            [source.id],
+            |r| r.get(0),
+        )?;
+        let reparse = rules < names::NAME_RULES;
+        let mut stats = match source.kind {
+            SourceKind::Movies => scan::scan_movies(&tx, source.id, root, reparse, progress)?,
+            kind => series_scan::scan_series(&tx, source.id, kind, root, reparse, progress)?,
+        };
+        tx.execute(
+            "UPDATE source SET name_rules = ?2 WHERE id = ?1",
+            params![source.id, names::NAME_RULES],
+        )?;
         tx.commit()?;
         stats.source = source.name.clone();
         Ok(stats)

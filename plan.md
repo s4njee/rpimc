@@ -601,3 +601,40 @@ found every film (missing 0). The helper refuses paths outside /media/rpimc.
 
 Not done: SMB with a password (guest only so far); a Settings screen listing
 discovered shares.
+
+### M3 — in progress, 2026-11-03
+
+Built (142 Rust tests, 19 UI tests):
+
+- L1.3: `crates/library/src/episodes.rs` ports Atrium's anime/episode rules
+  with all its cases, plus 20 names from freya: SxxEyy, 1x03, ranges, dates
+  (kept alongside SxxEyy), absolute fansub numbering, numbers that lead the
+  name ("21. The Path…") or sit mid-name ("Dragon Ball Z.131.DBOX…"),
+  season folders ("Season 3", "Specials", "Dexter S05").
+- L1.4: shows and anime scanned into series and episodes (schema v4). A
+  series is the cleaned title of a top-level folder, so per-season release
+  folders join one series; root files name their own series. Episode
+  identity: s/e, absolute, air date, or file name. Local poster/fanart from
+  any of a series' folders. Schema v5 records the name-rules version per
+  source: improving the rules re-places every file on the next scan, keeping
+  probes and play state.
+- Episodes play through the same player as films (`Item`), with resume,
+  watched at the end or 90%, and "next up" (an episode in progress, else the
+  first unwatched after the last watched; specials last).
+- U4.3/U4.5: Shows and Anime screens from the rail, on the poster grid
+  (now generic): A–Z / Next up / Recently added, Unwatched / Unmatched.
+- U4.4: series page after the handoff's show-detail screen: opens on the
+  next episode's season with it focused, season chips, windowed episode
+  rows (stills, codes, titles, progress), the action on the focused row
+  only; W toggles watched on whatever is focused.
+
+On neo against freya: tv 8,213 files → 56 series, 7,540 episodes in about
+2.7 s (0.5% unnumbered: DVD extras); anime 7,118 files → 121 series, 5,959
+episodes in about 3.2 s (7.5% unnumbered after the second rules pass:
+films and extras inside series folders).
+
+Left in M3: S2.4 TMDB TV, S2.5 AniList, S2.6 anime episode mapping, series
+fix-match; collection folders ("Mobile Suit Gundam Complete Collection",
+"Studio Ghibli") merge into one series until matched or split by
+series.json; anime films (Akira) show as one-episode series until AniList
+says they are films.

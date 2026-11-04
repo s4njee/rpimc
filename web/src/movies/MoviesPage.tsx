@@ -3,8 +3,8 @@ import { api, subscribe } from '../api/client';
 import type { MovieCard } from '../api/generated/MovieCard';
 import type { PlayerStatus } from '../api/generated/PlayerStatus';
 import { nav, onBack, onFocus, toast } from '../ui';
-import { type GridHandle, MovieGrid } from './MovieGrid';
-import { FILTER_LABELS, type Filter, SORT_LABELS, type Sort, clock, fakeMovies, view } from './model';
+import { type GridCard, type GridHandle, PosterGrid } from './PosterGrid';
+import { FILTER_LABELS, type Filter, SORT_LABELS, type Sort, badges, clock, fakeMovies, progress, view } from './model';
 
 const SORTS: Sort[] = ['title', 'year', 'added'];
 const FILTERS: Filter[] = ['all', 'unwatched', '4k', 'hdr', 'unmatched'];
@@ -27,6 +27,17 @@ export function MoviesPage(props: { host: string; hidden: boolean; onOpen: (id: 
   let grid: GridHandle | undefined;
 
   const shown = createMemo(() => view(movies(), filter(), sort()));
+  const cards = createMemo((): GridCard[] =>
+    shown().map((m) => ({
+      id: m.id,
+      title: m.title,
+      meta: [m.year, m.duration_s ? `${Math.round(m.duration_s / 60)} min` : null].filter(Boolean).join(' · '),
+      posterUrl: m.has_poster ? api.posterUrl(m.id) : null,
+      badges: badges(m),
+      progress: progress(m),
+      watched: m.watched,
+    })),
+  );
 
   async function refresh() {
     if (fake) return;
@@ -170,8 +181,13 @@ export function MoviesPage(props: { host: string; hidden: boolean; onOpen: (id: 
             const id = Number(card?.dataset.id);
             if (id > 0) props.onOpen(id);
           }}
+          on:togglewatched={(e: Event) => {
+            const id = Number((e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id);
+            const movie = movies().find((m) => m.id === id);
+            if (movie && id > 0) void api.setWatched(id, !movie.watched);
+          }}
         >
-          <MovieGrid movies={shown()} focusId={focusId()} ref={(h) => (grid = h)} />
+          <PosterGrid movies={cards()} focusId={focusId()} ref={(h) => (grid = h)} />
         </div>
       </Show>
 

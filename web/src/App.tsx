@@ -3,6 +3,8 @@ import { api } from './api/client';
 import { runBench } from './bench';
 import { MovieDetailPage } from './movies/MovieDetailPage';
 import { MoviesPage } from './movies/MoviesPage';
+import { SeriesDetailPage } from './series/SeriesDetailPage';
+import { SeriesPage } from './series/SeriesPage';
 import type { Direction } from './nav/nav';
 import { activate, back, nav, toast, toastText, trap } from './ui';
 
@@ -20,14 +22,22 @@ export function App() {
   const [clock, setClock] = createSignal('');
   const [hud, setHud] = createSignal<string | null>(null);
   /** The film whose page is open, over the (still mounted) grid. */
+  type Section = 'movies' | 'shows' | 'anime';
+  const [section, setSection] = createSignal<Section>('movies');
+  /** The film or series whose page is open, over the (still mounted) grid. */
   const [openId, setOpenId] = createSignal<number | null>(null);
-  let movies: { focusCard: (id: number) => void } | undefined;
+  let page: { focusCard: (id: number) => void } | undefined;
   let benching = false;
 
   function closeDetail() {
     const id = openId();
     setOpenId(null);
-    if (id !== null) movies?.focusCard(id);
+    if (id !== null) page?.focusCard(id);
+  }
+
+  function show(s: Section) {
+    setOpenId(null);
+    setSection(s);
   }
 
   function cycleTheme() {
@@ -101,12 +111,11 @@ export function App() {
         case 'f': toggleHud(); break;
         case 'g': void bench(); break;
         case 'r': void api.rescan().then(() => toast('Rescanning the library', 2000)); break;
-        case 'w': {
-          const id = Number(nav.current?.dataset.id);
-          const watched = nav.current?.querySelector('.watched') !== null;
-          if (id > 0) void api.setWatched(id, !watched);
+        // Whatever has focus (a film card, an episode row) decides what
+        // watched means for it.
+        case 'w':
+          nav.current?.dispatchEvent(new CustomEvent('togglewatched', { bubbles: true }));
           break;
-        }
         default: return;
       }
     }
@@ -137,17 +146,36 @@ export function App() {
         <nav class="rail" data-region="rail" data-exit-right="grid">
           <div class="logo">r</div>
           <RailItem icon="⌂" label="Home" />
-          <RailItem icon="▶" label="Movies" active />
-          <RailItem icon="▤" label="Shows" />
-          <RailItem icon="✦" label="Anime" />
+          <RailItem icon="▶" label="Movies" active={section() === 'movies'} onActivate={() => show('movies')} />
+          <RailItem icon="▤" label="Shows" active={section() === 'shows'} onActivate={() => show('shows')} />
+          <RailItem icon="✦" label="Anime" active={section() === 'anime'} onActivate={() => show('anime')} />
           <RailItem icon="⚙" label="Settings" />
         </nav>
-        <MoviesPage host={host()} hidden={openId() !== null} onOpen={setOpenId} ref={(h) => (movies = h)} />
+        <Show when={section() === 'movies'}>
+          <MoviesPage host={host()} hidden={openId() !== null} onOpen={setOpenId} ref={(h) => (page = h)} />
+        </Show>
+        <Show when={section() !== 'movies' && section()} keyed>
+          {(kind) => (
+            <SeriesPage
+              kind={kind as 'shows' | 'anime'}
+              host={host()}
+              hidden={openId() !== null}
+              onOpen={setOpenId}
+              ref={(h) => (page = h)}
+            />
+          )}
+        </Show>
         <div class="clock">{clock()}</div>
       </div>
 
       <Show when={openId()} keyed>
-        {(id) => <MovieDetailPage id={id} onClose={closeDetail} onMoved={(to) => setOpenId(to)} />}
+        {(id) =>
+          section() === 'movies' ? (
+            <MovieDetailPage id={id} onClose={closeDetail} onMoved={(to) => setOpenId(to)} />
+          ) : (
+            <SeriesDetailPage id={id} onClose={closeDetail} />
+          )
+        }
       </Show>
 
       <footer class="hints">
@@ -164,13 +192,14 @@ export function App() {
   );
 }
 
-function RailItem(props: { icon: string; label: string; active?: boolean }) {
+function RailItem(props: { icon: string; label: string; active?: boolean; onActivate?: () => void }) {
   return (
     <div
       class="rail-item"
       classList={{ active: props.active }}
       data-focusable
       data-focus-default={props.active ? '' : undefined}
+      on:activate={() => props.onActivate?.()}
     >
       <span class="icon">{props.icon}</span>
       <span>{props.label}</span>

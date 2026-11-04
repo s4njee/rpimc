@@ -81,3 +81,25 @@ describe('detail helpers', () => {
     expect(versionLabel(file(2160, 'dv8', null))).toBe('4K Dolby Vision');
   });
 });
+
+import { episodeCode, seasonLabel } from '../series/SeriesDetailPage';
+import { view as seriesView } from '../series/SeriesPage';
+
+describe('series helpers', () => {
+  const ep = (over: object) => ({ id: 1, season: null, episode: null, episode_end: null, title: null, overview: null, air_date: null, has_still: false, duration_s: null, position_s: 0, watched: false, height: null, hdr: null, ...over });
+  it('codes episodes', () => {
+    expect(episodeCode(ep({ season: 2, episode: 5 }))).toBe('S02E05');
+    expect(episodeCode(ep({ season: 1, episode: 3, episode_end: 4 }))).toBe('S01E03–04');
+    expect(episodeCode(ep({ episode: 13 }))).toBe('13');
+    expect(episodeCode(ep({ air_date: '2005-07-27' }))).toBe('2005-07-27');
+    expect(seasonLabel(null)).toBe('Episodes');
+    expect(seasonLabel(0)).toBe('Specials');
+  });
+
+  it('puts shows in progress first for Next up', () => {
+    const s = (id: number, last_played: number | null, unwatched: number) =>
+      ({ id, title: `T${id}`, sort_title: `t${id}`, year: null, added_at: id, has_poster: false, match_state: 'pending', episodes: 10, unwatched, last_played });
+    const ids = seriesView([s(1, null, 10), s(2, 100, 3), s(3, 200, 0), s(4, 50, 5)], 'all', 'next').map((x) => x.id);
+    expect(ids).toEqual([2, 4, 3, 1]);
+  });
+});

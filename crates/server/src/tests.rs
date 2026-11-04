@@ -33,16 +33,28 @@ fn app(name: &str) -> TestApp {
     .unwrap();
     std::fs::create_dir_all(dir.join("movies/Heat (1995)")).unwrap();
     std::fs::write(dir.join("movies/Heat (1995)/Heat (1995).mkv"), b"h").unwrap();
+    std::fs::create_dir_all(dir.join("tv/Frieren")).unwrap();
+    std::fs::write(dir.join("tv/Frieren/Frieren.S01E01.mkv"), b"1").unwrap();
+    std::fs::write(dir.join("tv/Frieren/Frieren.S01E02.mkv"), b"2").unwrap();
 
     let library = Arc::new(Library::open_in_memory(dir.join("art")).unwrap());
     let sources = library
-        .sync_sources(&[SourceConfig {
-            name: "Films".into(),
-            path: dir.join("movies"),
-            kind: SourceKind::Movies,
-        }])
+        .sync_sources(&[
+            SourceConfig {
+                name: "Films".into(),
+                path: dir.join("movies"),
+                kind: SourceKind::Movies,
+            },
+            SourceConfig {
+                name: "TV".into(),
+                path: dir.join("tv"),
+                kind: SourceKind::Shows,
+            },
+        ])
         .unwrap();
-    library.scan(&sources[0], |_| {}).unwrap();
+    for source in &sources {
+        library.scan(source, |_| {}).unwrap();
+    }
     let display = Supervisor::spawn(DisplayMode::None, CageConfig::default(), String::new());
     let player = Player::new(PlayerConfig::default(), display, false, library.clone());
     let services = Services {
@@ -197,4 +209,34 @@ async fn candidates_need_a_tmdb_key() {
     let (status, body) = get_json(&app, &format!("/api/movies/{id}/candidates")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body["error"].as_str().unwrap().contains("secrets.toml"));
+}
+
+#[tokio::test]
+async fn shows_series_and_episode_watched() {
+    let app = app("shows");
+    let (status, shows) = get_json(&app, "/api/shows").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shows[0]["title"], "Frieren");
+    assert_eq!(shows[0]["episodes"], 2);
+    let (_, anime) = get_json(&app, "/api/anime").await;
+    assert_eq!(anime.as_array().unwrap().len(), 0);
+
+    let id = shows[0]["id"].as_i64().unwrap();
+    let (_, detail) = get_json(&app, &format!("/api/series/{id}")).await;
+    let first = detail["seasons"][0]["episodes"][0]["id"].as_i64().unwrap();
+    assert_eq!(detail["next_up"].as_i64(), Some(first));
+
+    let res = app
+        .router
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/episodes/{first}/watched"),
+            r#"{"watched":true}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let (_, detail) = get_json(&app, &format!("/api/series/{id}")).await;
+    assert_eq!(detail["seasons"][0]["episodes"][0]["watched"], true);
+    assert_eq!(detail["card"]["unwatched"], 1);
 }

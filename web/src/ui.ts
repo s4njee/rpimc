@@ -8,6 +8,8 @@ declare module 'solid-js' {
     interface CustomEvents {
       /** A / Enter on the focused element; see `activate` below. */
       activate: CustomEvent;
+      /** W on the focused element: mark it watched or unwatched. */
+      togglewatched: CustomEvent;
     }
   }
 }

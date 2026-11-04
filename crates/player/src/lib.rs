@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use rpimc_display::Supervisor;
-use rpimc_library::{Library, MovieFile, Probe};
+use rpimc_library::{Item, Library, MovieFile, Probe};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -121,8 +121,8 @@ pub enum PlayerState {
 #[ts(export)]
 pub struct PlayerStatus {
     pub state: PlayerState,
-    #[ts(type = "number | null")]
-    pub movie_id: Option<i64>,
+    /// The film or episode playing.
+    pub item: Option<Item>,
     pub title: Option<String>,
     pub route: Option<Route>,
     pub position_s: f64,
@@ -135,7 +135,7 @@ impl PlayerStatus {
     pub fn idle() -> Self {
         Self {
             state: PlayerState::Idle,
-            movie_id: None,
+            item: None,
             title: None,
             route: None,
             position_s: 0.0,
@@ -207,14 +207,10 @@ impl Player {
             .is_some()
     }
 
-    /// Starts a film and returns once mpv is running. `from_start` ignores
-    /// the resume point; `file_id` picks a version (else the best one).
-    pub async fn play(
-        &self,
-        movie_id: i64,
-        from_start: bool,
-        file_id: Option<i64>,
-    ) -> Result<Route> {
+    /// Starts a film or episode and returns once mpv is running.
+    /// `from_start` ignores the resume point; `file_id` picks a version
+    /// (else the best one).
+    pub async fn play(&self, item: Item, from_start: bool, file_id: Option<i64>) -> Result<Route> {
         let (stop_tx, stop_rx) = mpsc::channel(1);
         {
             let mut stop = self.inner.stop.lock().unwrap_or_else(|e| e.into_inner());
@@ -223,7 +219,7 @@ impl Player {
             }
             *stop = Some(stop_tx);
         }
-        let result = self.start(movie_id, from_start, file_id, stop_rx).await;
+        let result = self.start(item, from_start, file_id, stop_rx).await;
         if let Err(e) = &result {
             *self.inner.stop.lock().unwrap_or_else(|e| e.into_inner()) = None;
             let mut status = PlayerStatus::idle();
@@ -248,7 +244,7 @@ impl Player {
 
     async fn start(
         &self,
-        movie_id: i64,
+        item: Item,
         from_start: bool,
         file_id: Option<i64>,
         stop_rx: mpsc::Receiver<()>,
@@ -257,9 +253,9 @@ impl Player {
         let lib = inner.library.clone();
         let (title, files, state) = tokio::task::spawn_blocking(move || {
             Ok::<_, anyhow::Error>((
-                lib.movie_title(movie_id)?,
-                lib.movie_files(movie_id)?,
-                lib.playstate(movie_id)?,
+                lib.item_title(item)?,
+                lib.item_files(item)?,
+                lib.item_playstate(item)?,
             ))
         })
         .await??;
@@ -272,7 +268,7 @@ impl Player {
 
         let mut status = PlayerStatus {
             state: PlayerState::Starting,
-            movie_id: Some(movie_id),
+            item: Some(item),
             title: Some(title.clone()),
             route: Some(route),
             ..PlayerStatus::idle()
@@ -371,13 +367,13 @@ impl Player {
                 return Err(e);
             }
         };
-        info!(movie_id, %title, ?route, "playing");
+        info!(?item, %title, ?route, "playing");
 
         let player = self.clone();
         tokio::spawn(async move {
             let ended = session(&player, ipc, &mut child, stop_rx, status).await;
             let _ = child.wait().await;
-            player.finish(movie_id, route, ended).await;
+            player.finish(item, route, ended).await;
         });
         Ok(route)
     }
@@ -395,15 +391,15 @@ impl Player {
         Some(probe)
     }
 
-    async fn finish(&self, movie_id: i64, route: Route, ended: Ended) {
+    async fn finish(&self, item: Item, route: Route, ended: Ended) {
         let lib = self.inner.library.clone();
         let finished = ended.eof
             || matches!((ended.duration_s, ended.position_s), (Some(d), p) if d > 0.0 && p / d >= WATCHED_SHARE);
         let saved = tokio::task::spawn_blocking(move || {
             if finished {
-                lib.set_watched(movie_id, true)
+                lib.set_item_watched(item, true)
             } else if ended.position_s > 0.0 {
-                lib.save_progress(movie_id, ended.position_s, ended.duration_s)
+                lib.save_item_progress(item, ended.position_s, ended.duration_s)
             } else {
                 Ok(())
             }
@@ -419,7 +415,7 @@ impl Player {
         }
         *self.inner.stop.lock().unwrap_or_else(|e| e.into_inner()) = None;
         info!(
-            movie_id,
+            ?item,
             finished,
             position_s = ended.position_s,
             "playback ended"
@@ -464,7 +460,7 @@ async fn session(
     mut status: PlayerStatus,
 ) -> Ended {
     let inner = &player.inner;
-    let movie_id = status.movie_id.unwrap_or_default();
+    let item = status.item.unwrap_or(Item::Movie(0));
     for (id, name) in [(1, "time-pos"), (2, "duration"), (3, "pause")] {
         let _ = ipc.command(json!(["observe_property", id, name])).await;
     }
@@ -513,7 +509,7 @@ async fn session(
         if last_saved.elapsed() >= SAVE_EVERY && ended.position_s > MIN_RESUME_S {
             let lib = inner.library.clone();
             let (p, d) = (ended.position_s, ended.duration_s);
-            tokio::task::spawn_blocking(move || lib.save_progress(movie_id, p, d));
+            tokio::task::spawn_blocking(move || lib.save_item_progress(item, p, d));
             last_saved = Instant::now();
         }
     }

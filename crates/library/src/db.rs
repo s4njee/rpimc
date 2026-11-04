@@ -123,6 +123,80 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE source ADD COLUMN origin TEXT NOT NULL DEFAULT 'config' CHECK (origin IN ('config', 'zeroconf'));
     ALTER TABLE source ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
     "#,
+    // 4: TV shows and anime (plan.md M3): series, episodes, their play state
+    // and scrape jobs.
+    r#"
+    CREATE TABLE series (
+        id                INTEGER PRIMARY KEY,
+        source_id         INTEGER NOT NULL REFERENCES source(id) ON DELETE CASCADE,
+        kind              TEXT NOT NULL CHECK (kind IN ('shows', 'anime')),
+        -- Normalised title: season folders of one show share it.
+        group_key         TEXT NOT NULL,
+        title             TEXT NOT NULL,
+        sort_title        TEXT NOT NULL,
+        year              INTEGER,
+        added_at          INTEGER NOT NULL,
+        match_state       TEXT NOT NULL DEFAULT 'pending',
+        -- A top-level folder of the series, for its local artwork.
+        folder            TEXT,
+        poster            TEXT,
+        fanart            TEXT,
+        provider_poster   TEXT,
+        provider_backdrop TEXT,
+        logo              TEXT,
+        tmdb_id           INTEGER,
+        anilist_id        INTEGER,
+        imdb_id           TEXT,
+        original_title    TEXT,
+        overview          TEXT,
+        genres            TEXT NOT NULL DEFAULT '[]',
+        status            TEXT,
+        first_air_date    TEXT,
+        locked            TEXT NOT NULL DEFAULT '[]',
+        matched_at        INTEGER,
+        UNIQUE (source_id, group_key)
+    );
+    CREATE TABLE episode (
+        id          INTEGER PRIMARY KEY,
+        series_id   INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        -- NULL season: absolute numbering (anime); 0: specials.
+        season      INTEGER,
+        episode     INTEGER,
+        episode_end INTEGER,
+        air_date    TEXT,
+        title       TEXT,
+        overview    TEXT,
+        still       TEXT,
+        -- Identity within the series: s1e5, a13 (absolute), d2005-07-27, f:<name>.
+        name_key    TEXT NOT NULL,
+        UNIQUE (series_id, name_key)
+    );
+    ALTER TABLE file ADD COLUMN episode_id INTEGER REFERENCES episode(id) ON DELETE SET NULL;
+    CREATE INDEX file_episode ON file(episode_id);
+    CREATE TABLE episode_playstate (
+        episode_id  INTEGER PRIMARY KEY REFERENCES episode(id) ON DELETE CASCADE,
+        position_s  REAL NOT NULL DEFAULT 0,
+        duration_s  REAL,
+        watched     INTEGER NOT NULL DEFAULT 0,
+        play_count  INTEGER NOT NULL DEFAULT 0,
+        last_played INTEGER
+    );
+    -- 'tmdb' for shows, 'anilist' for anime.
+    CREATE TABLE series_job (
+        id           INTEGER PRIMARY KEY,
+        series_id    INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        provider     TEXT NOT NULL,
+        state        TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'done', 'failed')),
+        attempts     INTEGER NOT NULL DEFAULT 0,
+        next_attempt INTEGER NOT NULL DEFAULT 0,
+        last_error   TEXT,
+        UNIQUE (series_id, provider)
+    );
+    "#,
+    // 5: which name rules a source was last placed with (names::NAME_RULES).
+    r#"
+    ALTER TABLE source ADD COLUMN name_rules INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 pub(crate) struct Db(Mutex<Connection>);

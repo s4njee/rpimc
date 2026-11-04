@@ -1,7 +1,16 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js';
-import { api } from '../api/client';
-import type { MovieCard } from '../api/generated/MovieCard';
-import { badges, progress } from './model';
+
+/** What a poster card shows; films and series both map onto it. */
+export interface GridCard {
+  id: number;
+  title: string;
+  meta: string;
+  posterUrl: string | null;
+  badges: string[];
+  /** Share watched, for a resume bar; null for none. */
+  progress: number | null;
+  watched: boolean;
+}
 
 // A poster grid that only renders the rows near focus. Cards sit at absolute
 // positions computed from their index, so the DOM holds a few dozen cards
@@ -29,8 +38,8 @@ export interface GridHandle {
   relayout(): void;
 }
 
-export function MovieGrid(props: {
-  movies: MovieCard[];
+export function PosterGrid(props: {
+  movies: GridCard[];
   focusId: number | null;
   ref: (handle: GridHandle) => void;
 }) {
@@ -137,18 +146,18 @@ export function MovieGrid(props: {
           {(movie) => (
             <div class="card" data-focusable data-id={movie.id} style={position(movie.id)}>
               <div class="poster">
-                <Show when={movie.has_poster} fallback={<div class="poster-title">{movie.title}</div>}>
-                  <img src={api.posterUrl(movie.id)} decoding="async" alt="" />
+                <Show when={movie.posterUrl} fallback={<div class="poster-title">{movie.title}</div>}>
+                  {(url) => <img src={url()} decoding="async" alt="" />}
                 </Show>
-                <Show when={badges(movie).length > 0}>
+                <Show when={movie.badges.length > 0}>
                   <div class="badges">
-                    <For each={badges(movie)}>{(b) => <span class="badge">{b}</span>}</For>
+                    <For each={movie.badges}>{(b) => <span class="badge">{b}</span>}</For>
                   </div>
                 </Show>
                 <Show when={movie.watched}>
                   <div class="watched" aria-label="Watched">✓</div>
                 </Show>
-                <Show when={progress(movie)}>
+                <Show when={movie.progress}>
                   {(share) => (
                     <div class="progress">
                       <div style={{ width: `${share() * 100}%` }} />
@@ -157,11 +166,7 @@ export function MovieGrid(props: {
                 </Show>
               </div>
               <div class="card-title">{movie.title}</div>
-              <div class="card-meta">
-                {[movie.year, movie.duration_s ? `${Math.round(movie.duration_s / 60)} min` : null]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </div>
+              <div class="card-meta">{movie.meta}</div>
             </div>
           )}
         </For>

@@ -27,7 +27,8 @@ pub struct ScanStats {
     pub new: u32,
     pub changed: u32,
     pub missing: u32,
-    pub movies: u32,
+    /// Films or series the scan touched.
+    pub titles: u32,
 }
 
 /// One video file found on disk, with what its name says.
@@ -52,7 +53,17 @@ pub(crate) fn now() -> i64 {
 /// Walks `root` and returns the films' files. Errors on unreadable entries
 /// are skipped; an unreadable root fails the whole walk, so a dead share
 /// never marks the library missing.
-fn walk(root: &Path, mut progress: impl FnMut(u32)) -> Result<Vec<Found>> {
+/// A video file on disk.
+pub(crate) struct VideoFile {
+    pub path: PathBuf,
+    pub size: i64,
+    pub mtime: i64,
+}
+
+/// Every playable video under `root`: no junk (samples, trailers, extras),
+/// no disc trees, nothing empty. An unreadable root fails the whole walk, so
+/// a dead share never marks the library missing.
+pub(crate) fn walk_videos(root: &Path, mut progress: impl FnMut(u32)) -> Result<Vec<VideoFile>> {
     std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
     let mut found = Vec::new();
     let mut visited = 0u32;
@@ -76,8 +87,8 @@ fn walk(root: &Path, mut progress: impl FnMut(u32)) -> Result<Vec<Found>> {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
-        // Zero-length files (placeholders, interrupted copies) cannot play:
-        // they are not films. One emptied later counts as gone.
+        // Zero-length files (placeholders, interrupted copies) cannot play.
+        // One emptied later counts as gone.
         if meta.len() == 0 {
             continue;
         }
@@ -87,48 +98,90 @@ fn walk(root: &Path, mut progress: impl FnMut(u32)) -> Result<Vec<Found>> {
             .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let (base, part) = match stack_part(stem) {
-            Some((base, n)) => (base, n),
-            None => (stem, 0),
-        };
-        let (name_stem, edition) = version_stem(base);
-        let mut parsed = parse_movie_name(&name_stem);
-        // A generic file name ("movie.mkv") inside "Title (Year)/" takes the folder's.
-        if parsed.year == 0
-            && let Some(folder) = path
-                .parent()
-                .filter(|p| *p != root)
-                .and_then(|p| p.file_name())
-                .and_then(|f| f.to_str())
-        {
-            let from_folder = parse_movie_name(folder);
-            if from_folder.year > 0 {
-                parsed = from_folder;
-            }
-        }
-        found.push(Found {
+        found.push(VideoFile {
             path: path.to_path_buf(),
             size: meta.len() as i64,
             mtime,
-            key: group_key(&parsed),
-            title: parsed.title,
-            year: parsed.year,
-            edition,
-            part,
         });
     }
     progress(visited);
     Ok(found)
 }
 
+/// Films' files under `root`, with what their names say.
+fn walk(root: &Path, progress: impl FnMut(u32)) -> Result<Vec<Found>> {
+    Ok(walk_videos(root, progress)?
+        .into_iter()
+        .map(|v| {
+            let stem = v
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let (base, part) = match stack_part(stem) {
+                Some((base, n)) => (base, n),
+                None => (stem, 0),
+            };
+            let (name_stem, edition) = version_stem(base);
+            let mut parsed = parse_movie_name(&name_stem);
+            // A generic file name ("movie.mkv") inside "Title (Year)/" takes the folder's.
+            if parsed.year == 0
+                && let Some(folder) = v
+                    .path
+                    .parent()
+                    .filter(|p| *p != root)
+                    .and_then(|p| p.file_name())
+                    .and_then(|f| f.to_str())
+            {
+                let from_folder = parse_movie_name(folder);
+                if from_folder.year > 0 {
+                    parsed = from_folder;
+                }
+            }
+            Found {
+                key: group_key(&parsed),
+                title: parsed.title,
+                year: parsed.year,
+                edition,
+                part,
+                path: v.path,
+                size: v.size,
+                mtime: v.mtime,
+            }
+        })
+        .collect())
+}
+
+/// Marks every file of `source_id` the walk did not see as missing; returns
+/// how many.
+pub(crate) fn mark_missing(
+    tx: &Transaction<'_>,
+    source_id: i64,
+    seen: &HashSet<String>,
+) -> Result<u32> {
+    let mut stmt = tx.prepare("SELECT id, path FROM file WHERE source_id = ?1 AND missing = 0")?;
+    let gone: Vec<i64> = stmt
+        .query_map([source_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .filter_map(Result::ok)
+        .filter(|(_, path)| !seen.contains(path))
+        .map(|(id, _)| id)
+        .collect();
+    drop(stmt);
+    for id in &gone {
+        tx.execute("UPDATE file SET missing = 1 WHERE id = ?1", [id])?;
+    }
+    Ok(gone.len() as u32)
+}
+
+/// `reparse` re-places files whose content is unchanged (after the name
+/// rules improved); their probes are kept.
 pub(crate) fn scan_movies(
     tx: &Transaction<'_>,
     source_id: i64,
     root: &Path,
+    reparse: bool,
     progress: impl FnMut(u32),
 ) -> Result<ScanStats> {
     let found = walk(root, progress)?;
@@ -150,9 +203,11 @@ pub(crate) fn scan_movies(
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        if let Some((_, size, mtime, missing, Some(movie_id))) = existing
-            && size == f.size
-            && mtime == f.mtime
+        let unchanged =
+            existing.is_some_and(|(_, size, mtime, _, _)| size == f.size && mtime == f.mtime);
+        if let Some((_, _, _, missing, Some(movie_id))) = existing
+            && unchanged
+            && !reparse
         {
             if missing {
                 tx.execute("UPDATE file SET missing = 0 WHERE path = ?1", [&*path])?;
@@ -188,7 +243,13 @@ pub(crate) fn scan_movies(
         };
         touched_movies.insert(movie_id);
 
-        if existing.is_some() {
+        if existing.is_some() && unchanged {
+            // Same file, better rules: only where it belongs changes.
+            tx.execute(
+                "UPDATE file SET missing = 0, movie_id = ?2, edition = ?3, part = ?4 WHERE path = ?1",
+                params![&*path, movie_id, f.edition, f.part],
+            )?;
+        } else if existing.is_some() {
             stats.changed += 1;
             // Content changed: the old probe no longer describes it.
             tx.execute(
@@ -210,25 +271,12 @@ pub(crate) fn scan_movies(
     }
 
     // Everything of this source the walk did not see is missing.
-    let mut stmt = tx.prepare("SELECT id, path FROM file WHERE source_id = ?1 AND missing = 0")?;
-    let gone: Vec<i64> = stmt
-        .query_map([source_id], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        })?
-        .filter_map(Result::ok)
-        .filter(|(_, path)| !seen.contains(path))
-        .map(|(id, _)| id)
-        .collect();
-    drop(stmt);
-    for id in &gone {
-        tx.execute("UPDATE file SET missing = 1 WHERE id = ?1", [id])?;
-    }
-    stats.missing = gone.len() as u32;
+    stats.missing = mark_missing(tx, source_id, &seen)?;
 
     for movie_id in &touched_movies {
         refresh_local_art(tx, *movie_id, root)?;
     }
-    stats.movies = touched_movies.len() as u32;
+    stats.titles = touched_movies.len() as u32;
     Ok(stats)
 }
 

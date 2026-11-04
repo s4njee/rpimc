@@ -65,7 +65,7 @@ fn scans_films_and_skips_junk() {
     touch(&m.join("notes.txt"), b"e");
     touch(&m.join("Placeholder (2001).mkv"), b"");
     let stats = f.scan();
-    assert_eq!((stats.files, stats.new, stats.movies), (2, 2, 2));
+    assert_eq!((stats.files, stats.new, stats.titles), (2, 2, 2));
     assert_eq!(
         f.titles(),
         [
@@ -453,4 +453,165 @@ fn mount_points_are_detected() {
     assert!(!is_mount_point(
         &std::env::temp_dir().join("rpimc-not-a-mount")
     ));
+}
+
+fn series_fixture(name: &str, kind: SourceKind) -> (Fixture, Source) {
+    let f = fixture(name);
+    let dir = f.root.join(kind.as_str());
+    fs::create_dir_all(&dir).unwrap();
+    let mut configs = vec![SourceConfig {
+        name: "Films".into(),
+        path: f.movies_dir(),
+        kind: SourceKind::Movies,
+    }];
+    configs.push(SourceConfig {
+        name: kind.as_str().into(),
+        path: dir,
+        kind,
+    });
+    let source = f
+        .lib
+        .sync_sources(&configs)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == kind)
+        .unwrap();
+    (f, source)
+}
+
+#[test]
+fn tv_seasons_from_release_folders_make_one_series() {
+    let (f, tv) = series_fixture("tv", SourceKind::Shows);
+    let root = PathBuf::from(&tv.path);
+    touch(&root.join("Aqua.Teen.Hunger.Force.S03.1080p.WEB-EDGE/Aqua.Teen.Hunger.Force.S03E06.Little.Brittle.mkv"), b"1");
+    touch(
+        &root.join(
+            "Aqua.Teen.Hunger.Force.S03.1080p.WEB-EDGE/Aqua.Teen.Hunger.Force.S03E07.Shake.mkv",
+        ),
+        b"2",
+    );
+    touch(&root.join("Aqua.Teen.Hunger.Force.S06.1080p.WEB-EDGE/Aqua.Teen.Hunger.Force.S06E01.Totem.Pole.mkv"), b"3");
+    touch(&root.join("Aqua.Teen.Hunger.Force.S06.1080p.WEB-EDGE/Specials/Aqua.Teen.Hunger.Force.S00E01.Pilot.mkv"), b"4");
+    touch(
+        &root.join("Andor.S02E10.HDR.2160p.WEB.h265-ETHEL.mkv"),
+        b"5",
+    );
+    image::RgbImage::new(20, 30)
+        .save(root.join("Aqua.Teen.Hunger.Force.S03.1080p.WEB-EDGE/poster.jpg"))
+        .unwrap();
+    let stats = f.lib.scan(&tv, |_| {}).unwrap();
+    assert_eq!((stats.files, stats.new, stats.titles), (5, 5, 2));
+
+    let cards = f.lib.series_cards(SourceKind::Shows).unwrap();
+    assert_eq!(
+        cards.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(),
+        ["Andor", "Aqua Teen Hunger Force"]
+    );
+    let aqua = &cards[1];
+    assert_eq!(
+        (aqua.episodes, aqua.unwatched, aqua.has_poster),
+        (4, 4, true)
+    );
+    assert!(
+        f.lib.movies().unwrap().is_empty(),
+        "nothing lands in Movies"
+    );
+
+    let d = f.lib.series_detail(aqua.id).unwrap().unwrap();
+    let seasons: Vec<Option<u32>> = d.seasons.iter().map(|s| s.season).collect();
+    assert_eq!(seasons, [Some(3), Some(6), Some(0)], "specials last");
+    assert_eq!(
+        d.seasons[0].episodes[0].title.as_deref(),
+        Some("Little Brittle")
+    );
+    assert_eq!(d.next_up, Some(d.seasons[0].episodes[0].id));
+
+    // Watching S03E07 moves "next up" past it, skipping the special.
+    let e7 = Item::Episode(d.seasons[0].episodes[1].id);
+    f.lib.set_item_watched(e7, true).unwrap();
+    let d = f.lib.series_detail(aqua.id).unwrap().unwrap();
+    assert_eq!(d.next_up, Some(d.seasons[1].episodes[0].id));
+    assert_eq!(d.card.unwatched, 3);
+    assert_eq!(
+        f.lib.item_title(e7).unwrap(),
+        "Aqua Teen Hunger Force · S03E07 · Shake"
+    );
+
+    // Rescans are incremental; a vanished season keeps its play state.
+    assert_eq!(f.lib.scan(&tv, |_| {}).unwrap().new, 0);
+}
+
+#[test]
+fn anime_counts_absolutely_and_tracks_progress() {
+    let (f, anime) = series_fixture("anime", SourceKind::Anime);
+    let root = PathBuf::from(&anime.path);
+    let batch = root.join("[SubsPlease] Spy x Family (01-25) (1080p) [Batch]");
+    touch(
+        &batch.join("[SubsPlease] Spy x Family - 12v2 (1080p) [200C285E].mkv"),
+        b"12",
+    );
+    touch(
+        &batch.join("[SubsPlease] Spy x Family - 13v2 (1080p) [34A0CEA8].mkv"),
+        b"13",
+    );
+    touch(&batch.join("NCED.mkv"), b"x");
+    f.lib.scan(&anime, |_| {}).unwrap();
+    let cards = f.lib.series_cards(SourceKind::Anime).unwrap();
+    assert_eq!(
+        (cards[0].title.as_str(), cards[0].episodes),
+        ("Spy x Family", 2)
+    );
+    let d = f.lib.series_detail(cards[0].id).unwrap().unwrap();
+    assert_eq!(d.seasons.len(), 1);
+    assert_eq!(d.seasons[0].season, None, "absolute numbering");
+    assert_eq!(
+        d.seasons[0]
+            .episodes
+            .iter()
+            .map(|e| e.episode)
+            .collect::<Vec<_>>(),
+        [Some(12), Some(13)]
+    );
+
+    let ep13 = Item::Episode(d.seasons[0].episodes[1].id);
+    f.lib.save_item_progress(ep13, 300.0, Some(1400.0)).unwrap();
+    assert_eq!(f.lib.item_playstate(ep13).unwrap().position_s, 300.0);
+    assert_eq!(f.lib.item_files(ep13).unwrap().len(), 1);
+    assert_eq!(f.lib.item_title(ep13).unwrap(), "Spy x Family · 13");
+    assert!(
+        f.lib.series_cards(SourceKind::Anime).unwrap()[0]
+            .last_played
+            .is_some()
+    );
+}
+
+#[test]
+fn better_name_rules_re_place_unchanged_files_and_keep_probes() {
+    let f = fixture("rules");
+    touch(&f.movies_dir().join("Ran (1985).mkv"), b"r");
+    f.scan();
+    let (file_id, _) = f.lib.unprobed(1).unwrap()[0].clone();
+    f.lib
+        .set_probe(
+            file_id,
+            &Probe {
+                duration_s: Some(9600.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Pretend the source was placed with older rules.
+    f.lib
+        .db
+        .lock()
+        .execute("UPDATE source SET name_rules = 0", [])
+        .unwrap();
+    let stats = f.scan();
+    assert_eq!(
+        (stats.new, stats.changed),
+        (0, 0),
+        "nothing new, nothing changed on disk"
+    );
+    assert!(f.lib.unprobed(10).unwrap().is_empty(), "the probe is kept");
+    assert_eq!(f.lib.movies().unwrap()[0].duration_s, Some(9600.0));
 }

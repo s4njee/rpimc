@@ -8,7 +8,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use rpimc_library::{MovieCard, MovieDetail};
+use rpimc_library::{Item, MovieCard, MovieDetail, SeriesCard, SeriesDetail, SourceKind};
 use rpimc_player::Route;
 use rpimc_scrape::tmdb::Tmdb;
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,13 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/movies/{id}/watched", post(watched))
         .route("/api/player/stop", post(stop))
         .route("/api/library/scan", post(scan))
+        .route("/api/shows", get(shows))
+        .route("/api/anime", get(anime))
+        .route("/api/series/{id}", get(series_detail))
+        .route("/api/series/{id}/poster", get(series_poster))
+        .route("/api/series/{id}/backdrop", get(series_backdrop))
+        .route("/api/episodes/{id}/play", post(play_episode))
+        .route("/api/episodes/{id}/watched", post(episode_watched))
 }
 
 /// An error as a status code with a message the UI can show.
@@ -246,7 +253,7 @@ async fn play(
     }
     let route = state
         .player
-        .play(id, req.from_start, req.file_id)
+        .play(Item::Movie(id), req.from_start, req.file_id)
         .await
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
     Ok(Json(PlayResponse { route }))
@@ -278,4 +285,78 @@ async fn scan(State(state): State<Arc<AppState>>) -> StatusCode {
     // A full queue means a scan is already pending: nothing to add.
     let _ = state.rescan.try_send(());
     StatusCode::ACCEPTED
+}
+
+async fn series_of(
+    state: Arc<AppState>,
+    kind: SourceKind,
+) -> Result<Json<Vec<SeriesCard>>, ApiError> {
+    let lib = state.library.clone();
+    Ok(Json(
+        tokio::task::spawn_blocking(move || lib.series_cards(kind)).await??,
+    ))
+}
+
+async fn shows(State(state): State<Arc<AppState>>) -> Result<Json<Vec<SeriesCard>>, ApiError> {
+    series_of(state, SourceKind::Shows).await
+}
+
+async fn anime(State(state): State<Arc<AppState>>) -> Result<Json<Vec<SeriesCard>>, ApiError> {
+    series_of(state, SourceKind::Anime).await
+}
+
+async fn series_detail(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<SeriesDetail>, ApiError> {
+    let lib = state.library.clone();
+    tokio::task::spawn_blocking(move || lib.series_detail(id))
+        .await??
+        .map(Json)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such series".into()))
+}
+
+async fn series_poster(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    image(&state, id, |l, id| l.series_poster(id), "image/jpeg").await
+}
+
+async fn series_backdrop(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    image(&state, id, |l, id| l.series_hero(id), "image/jpeg").await
+}
+
+async fn play_episode(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<PlayRequest>,
+) -> Result<Json<PlayResponse>, ApiError> {
+    if state.player.busy() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "something is already playing".into(),
+        ));
+    }
+    let route = state
+        .player
+        .play(Item::Episode(id), req.from_start, req.file_id)
+        .await
+        .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
+    Ok(Json(PlayResponse { route }))
+}
+
+async fn episode_watched(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<WatchedRequest>,
+) -> Result<StatusCode, ApiError> {
+    let lib = state.library.clone();
+    tokio::task::spawn_blocking(move || lib.set_item_watched(Item::Episode(id), req.watched))
+        .await??;
+    let _ = state.events.send(Event::Library);
+    Ok(StatusCode::NO_CONTENT)
 }

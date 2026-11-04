@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rpimc_library::{Library, Source, SourceKind};
+use rpimc_library::{Library, Source};
 use rpimc_server::Event;
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio::task::JoinSet;
@@ -30,7 +30,7 @@ pub async fn run(mut task: Task) {
             .ok()
             .and_then(Result::ok)
             .unwrap_or_default();
-        for source in sources.iter().filter(|s| s.kind == SourceKind::Movies) {
+        for source in &sources {
             scan(&task, source).await;
         }
         task.scrape_wake.notify_one();

@@ -5,6 +5,11 @@
 
 use std::path::Path;
 
+/// Version of the rules in this module and `episodes`. Bump it when they
+/// change how a file is placed: the next scan of every source then re-places
+/// files it would otherwise skip as unchanged.
+pub const NAME_RULES: i64 = 1;
+
 /// Extensions the scanner treats as video.
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "mov", "avi", "ts", "webm", "m2ts", "mpg", "mpeg", "wmv", "flv",
@@ -186,8 +191,12 @@ pub fn should_ignore(path: &Path) -> bool {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     if tokens(&stem.to_lowercase())
         .iter()
-        // "!Sample" or "(sample)" is still a sample.
-        .any(|t| JUNK.contains(&t.trim_matches(|c: char| !c.is_alphanumeric())))
+        // "!Sample" or "(sample)" is still a sample; anime discs' creditless
+        // openings and endings (NCOP1, NCED) are extras too.
+        .any(|t| {
+            let t = t.trim_matches(|c: char| !c.is_alphanumeric());
+            JUNK.contains(&t) || t.starts_with("ncop") || t.starts_with("nced")
+        })
     {
         return true;
     }
@@ -331,6 +340,8 @@ mod tests {
             "/m/Trailers/teaser.mkv",
             "/m/.hidden.mkv",
             "/m/Film/!Sample.mkv",
+            "/a/Tsuki ga Kirei (2017)/NCED.mkv",
+            "/a/Show/[Group] Show - NCOP1 [1080p].mkv",
         ] {
             assert!(should_ignore(Path::new(path)), "{path}");
         }
