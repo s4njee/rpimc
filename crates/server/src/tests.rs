@@ -63,6 +63,9 @@ fn app(name: &str) -> TestApp {
         events: broadcast::channel(16).0,
         rescan: mpsc::channel(1).0,
         tmdb: None,
+        anilist: Arc::new(AniList::new(Arc::new(rpimc_scrape::Replay::new(
+            dir.join("fixtures"),
+        )))),
         http: Arc::new(rpimc_scrape::Replay::new(dir.join("fixtures"))),
         scrape_wake: Default::default(),
     };

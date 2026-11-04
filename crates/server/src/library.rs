@@ -36,6 +36,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/series/{id}/poster", get(series_poster))
         .route("/api/series/{id}/backdrop", get(series_backdrop))
         .route("/api/series/{id}/refresh", post(series_refresh))
+        .route("/api/series/{id}/candidates", get(series_candidates))
+        .route("/api/series/{id}/match", post(series_match))
         .route("/api/episodes/{id}/still", get(episode_still))
         .route("/api/episodes/{id}/play", post(play_episode))
         .route("/api/episodes/{id}/watched", post(episode_watched))
@@ -330,6 +332,109 @@ async fn series_backdrop(
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
     image(&state, id, |l, id| l.series_hero(id), "image/jpeg").await
+}
+
+/// An AniList entry (anime) or TMDB series (shows) to choose from when
+/// fixing a series' match.
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct SeriesCandidate {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub title: String,
+    pub original_title: String,
+    pub year: Option<u16>,
+    /// AniList's TV, MOVIE, OVA…; None for TMDB.
+    pub format: Option<String>,
+    pub episodes: Option<u32>,
+    pub poster_url: Option<String>,
+}
+
+async fn series_candidates(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Query(query): Query<CandidateQuery>,
+) -> Result<Json<Vec<SeriesCandidate>>, ApiError> {
+    let lib = state.library.clone();
+    let series = tokio::task::spawn_blocking(move || lib.series_query(id)).await??;
+    let (title, year) = match query.q.filter(|q| !q.trim().is_empty()) {
+        Some(q) => (q, query.year),
+        None => (series.title, query.year.or(series.year)),
+    };
+    let bad_gateway =
+        |e: rpimc_scrape::ProviderError| ApiError(StatusCode::BAD_GATEWAY, e.to_string());
+    let found: Vec<SeriesCandidate> = if series.kind == SourceKind::Anime {
+        let mut found = state.anilist.search(&title).await.map_err(bad_gateway)?;
+        // AniList's order ignores the year; rank as the matcher scores.
+        let score = |m: &rpimc_scrape::anilist::Media| {
+            rpimc_scrape::score::score(&title, year, &m.candidate())
+        };
+        found.sort_by(|a, b| score(b).total_cmp(&score(a)));
+        found
+            .into_iter()
+            .map(|m| SeriesCandidate {
+                id: m.id,
+                title: m.title(true).to_owned(),
+                original_title: m.romaji.clone(),
+                year: m.year,
+                format: m.format,
+                episodes: m.episodes,
+                poster_url: m.cover,
+            })
+            .collect()
+    } else {
+        let Some(tmdb) = state.tmdb.clone() else {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no TMDB key in secrets.toml".into(),
+            ));
+        };
+        tmdb.search_tv(&title, year)
+            .await
+            .map_err(bad_gateway)?
+            .into_iter()
+            .take(20)
+            .map(|c| SeriesCandidate {
+                id: c.id,
+                title: c.title,
+                original_title: c.original_title,
+                year: c.year,
+                format: None,
+                episodes: None,
+                poster_url: c.poster_path.map(|p| Tmdb::image_url(&p, "w185")),
+            })
+            .collect()
+    };
+    Ok(Json(found))
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[ts(export)]
+pub struct SeriesMatchRequest {
+    /// The AniList id for anime, the TMDB id for shows.
+    #[ts(type = "number")]
+    pub id: u64,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct SeriesMatchResponse {
+    /// The series' id now: choosing an entry another folder has merges them.
+    #[ts(type = "number")]
+    pub series_id: i64,
+}
+
+async fn series_match(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<SeriesMatchRequest>,
+) -> Result<Json<SeriesMatchResponse>, ApiError> {
+    let lib = state.library.clone();
+    let series_id =
+        tokio::task::spawn_blocking(move || lib.set_series_manual_match(id, req.id)).await??;
+    state.scrape_wake.notify_one();
+    let _ = state.events.send(Event::Library);
+    Ok(Json(SeriesMatchResponse { series_id }))
 }
 
 async fn series_refresh(

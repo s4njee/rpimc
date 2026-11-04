@@ -38,3 +38,14 @@ describe('airing', () => {
     expect(airing({ next_episode: null, next_airing_at: null }, now)).toBeNull();
   });
 });
+
+import { candidateMeta } from './SeriesDetailPage';
+
+describe('fix-match candidates', () => {
+  it('describe format, size and the other name', () => {
+    const c = { id: 1, title: 'ERASED', original_title: 'Boku dake ga Inai Machi', year: 2016, format: 'TV', episodes: 12, poster_url: null };
+    expect(candidateMeta(c)).toBe('2016 · TV · 12 episodes · Boku dake ga Inai Machi');
+    expect(candidateMeta({ ...c, format: 'MOVIE', episodes: 1, original_title: 'ERASED' })).toBe('2016 · Film');
+    expect(candidateMeta({ ...c, format: null, episodes: null, year: null, original_title: 'ERASED' })).toBe('');
+  });
+});

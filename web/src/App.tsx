@@ -173,7 +173,7 @@ export function App() {
           section() === 'movies' ? (
             <MovieDetailPage id={id} onClose={closeDetail} onMoved={(to) => setOpenId(to)} />
           ) : (
-            <SeriesDetailPage id={id} onClose={closeDetail} />
+            <SeriesDetailPage id={id} onClose={closeDetail} onMoved={(to) => setOpenId(to)} />
           )
         }
       </Show>

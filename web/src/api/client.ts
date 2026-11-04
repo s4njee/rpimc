@@ -7,7 +7,9 @@ import type { MovieDetail } from './generated/MovieDetail';
 import type { PlayResponse } from './generated/PlayResponse';
 import type { ReadyReport } from './generated/ReadyReport';
 import type { SeriesCard } from './generated/SeriesCard';
+import type { SeriesCandidate } from './generated/SeriesCandidate';
 import type { SeriesDetail } from './generated/SeriesDetail';
+import type { SeriesMatchResponse } from './generated/SeriesMatchResponse';
 
 /** The server's error body, surfaced with its message. */
 export class ApiError extends Error {}
@@ -54,6 +56,14 @@ export const api = {
   seriesBackdropUrl: (id: number) => `/api/series/${id}/backdrop`,
   refreshSeries: (id: number) => post<void>(`/api/series/${id}/refresh`, {}),
   episodeStillUrl: (id: number) => `/api/episodes/${id}/still`,
+  seriesCandidates: (id: number, q?: string, year?: number) => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (year) params.set('year', String(year));
+    return request<SeriesCandidate[]>(`/api/series/${id}/candidates?${params}`);
+  },
+  matchSeries: (id: number, providerId: number) =>
+    post<SeriesMatchResponse>(`/api/series/${id}/match`, { id: providerId }),
   playEpisode: (id: number, fromStart: boolean) =>
     post<PlayResponse>(`/api/episodes/${id}/play`, { from_start: fromStart, file_id: null }),
   setEpisodeWatched: (id: number, watched: boolean) => post<void>(`/api/episodes/${id}/watched`, { watched }),

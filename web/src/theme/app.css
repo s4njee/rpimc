@@ -433,6 +433,8 @@ kbd {
   overflow: hidden;
 }
 .season-chips { margin-top: 36px; display: flex; align-items: center; gap: 18px; }
+.series-actions { margin-left: auto; display: flex; gap: 14px; }
+.series-actions .chip { padding: 10px 22px; }
 .season-label { font-size: 23px; font-weight: 600; color: var(--ink-muted); margin-right: 10px; }
 .chip.season-chip { padding: 10px 26px; }
 .chip.season-chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }

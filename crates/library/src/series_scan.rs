@@ -147,7 +147,8 @@ pub(crate) fn scan_series(
         });
         let series_id: i64 = match tx
             .query_row(
-                "SELECT id FROM series WHERE source_id = ?1 AND group_key = ?2",
+                "SELECT id FROM series WHERE source_id = ?1 AND group_key = ?2
+                 UNION ALL SELECT series_id FROM series_alias WHERE source_id = ?1 AND group_key = ?2 LIMIT 1",
                 params![source_id, key],
                 |r| r.get(0),
             )

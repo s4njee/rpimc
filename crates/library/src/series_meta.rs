@@ -120,14 +120,52 @@ impl Library {
 
     /// Writes series metadata; owner-locked fields (Local) win over a
     /// provider's, as for films.
+    ///
+    /// A provider id another series of the same kind already has merges this
+    /// series into that one (two folders of one show); returns the id the
+    /// series now has.
     pub fn apply_series_metadata(
         &self,
         series_id: i64,
         meta: &SeriesMetadata,
         origin: Origin,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let mut conn = self.db.lock();
         let tx = conn.transaction()?;
+        // Only ids that will be applied can merge: a provider's never
+        // overrides the owner's choice.
+        let text: String = tx.query_row(
+            "SELECT locked FROM series WHERE id = ?1",
+            [series_id],
+            |r| r.get(0),
+        )?;
+        let locked_before: BTreeSet<String> = serde_json::from_str(&text).unwrap_or_default();
+        let applies = |field: &str| origin == Origin::Local || !locked_before.contains(field);
+        let anilist = meta
+            .anilist_id
+            .filter(|_| applies("anilist_id"))
+            .map(|i| i as i64);
+        let tmdb = meta
+            .tmdb_id
+            .filter(|_| applies("tmdb_id"))
+            .map(|i| i as i64);
+        let other: Option<i64> = tx
+            .query_row(
+                "SELECT o.id FROM series o JOIN series s ON s.id = ?1
+                 WHERE o.kind = s.kind AND o.id != s.id
+                   AND ((?2 IS NOT NULL AND o.anilist_id = ?2) OR (?3 IS NOT NULL AND o.tmdb_id = ?3))
+                 ORDER BY o.id LIMIT 1",
+                params![series_id, anilist, tmdb],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let series_id = match other {
+            Some(into) => {
+                merge_series(&tx, series_id, into)?;
+                into
+            }
+            None => series_id,
+        };
         let text: String = tx.query_row(
             "SELECT locked FROM series WHERE id = ?1",
             [series_id],
@@ -201,7 +239,7 @@ impl Library {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(series_id)
     }
 
     /// Fills episode titles, plots, dates, stills and runtimes. Episodes are
@@ -247,6 +285,40 @@ impl Library {
         }
         tx.commit()?;
         Ok(described)
+    }
+
+    /// The owner's choice of entry (AniList for anime, TMDB for shows):
+    /// locked, with the old match's artwork dropped and details refetched.
+    /// Returns the series' id, which changes if it joins another series
+    /// with that entry.
+    pub fn set_series_manual_match(&self, series_id: i64, provider_id: u64) -> Result<i64> {
+        let (meta, provider) = match self.series_query(series_id)?.kind {
+            SourceKind::Anime => (
+                SeriesMetadata {
+                    anilist_id: Some(provider_id),
+                    ..Default::default()
+                },
+                "anilist",
+            ),
+            _ => (
+                SeriesMetadata {
+                    tmdb_id: Some(provider_id),
+                    ..Default::default()
+                },
+                "tmdb",
+            ),
+        };
+        self.db.lock().execute(
+            "UPDATE series SET provider_poster = NULL, provider_backdrop = NULL, logo = NULL WHERE id = ?1",
+            [series_id],
+        )?;
+        let id = self.apply_series_metadata(series_id, &meta, Origin::Local)?;
+        self.db.lock().execute(
+            "UPDATE series SET match_state = 'manual' WHERE id = ?1",
+            [id],
+        )?;
+        self.enqueue_series(id, provider)?;
+        Ok(id)
     }
 
     pub fn set_series_unmatched(&self, series_id: i64) -> Result<()> {
@@ -386,4 +458,63 @@ impl Library {
             _ => Ok(None),
         }
     }
+}
+
+/// Moves one series' episodes, files and play state into another: an
+/// episode both have becomes one with both files as versions.
+fn merge_series(tx: &rusqlite::Transaction<'_>, from: i64, into: i64) -> Result<()> {
+    let episodes: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare("SELECT id, name_key FROM episode WHERE series_id = ?1")?;
+        let rows = stmt.query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (episode, key) in episodes {
+        let twin: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM episode WHERE series_id = ?1 AND name_key = ?2",
+                params![into, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(twin) = twin else {
+            tx.execute(
+                "UPDATE episode SET series_id = ?2 WHERE id = ?1",
+                params![episode, into],
+            )?;
+            continue;
+        };
+        tx.execute(
+            "UPDATE file SET episode_id = ?2 WHERE episode_id = ?1",
+            params![episode, twin],
+        )?;
+        tx.execute(
+            "INSERT INTO episode_playstate (episode_id, position_s, duration_s, watched, play_count, last_played)
+             SELECT ?2, position_s, duration_s, watched, play_count, last_played FROM episode_playstate WHERE episode_id = ?1
+             ON CONFLICT(episode_id) DO UPDATE SET
+                 watched = MAX(watched, excluded.watched),
+                 position_s = MAX(position_s, excluded.position_s),
+                 play_count = play_count + excluded.play_count,
+                 last_played = MAX(COALESCE(last_played, 0), COALESCE(excluded.last_played, 0))",
+            params![episode, twin],
+        )?;
+        tx.execute("DELETE FROM episode WHERE id = ?1", [episode])?;
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO series_alias (source_id, group_key, series_id)
+         SELECT source_id, group_key, ?2 FROM series WHERE id = ?1",
+        params![from, into],
+    )?;
+    tx.execute(
+        "UPDATE series_alias SET series_id = ?2 WHERE series_id = ?1",
+        params![from, into],
+    )?;
+    tx.execute(
+        "UPDATE series SET poster = COALESCE(poster, (SELECT poster FROM series WHERE id = ?1)),
+                           fanart = COALESCE(fanart, (SELECT fanart FROM series WHERE id = ?1)),
+                           added_at = MIN(added_at, (SELECT added_at FROM series WHERE id = ?1))
+         WHERE id = ?2",
+        params![from, into],
+    )?;
+    tx.execute("DELETE FROM series WHERE id = ?1", [from])?;
+    Ok(())
 }

@@ -208,6 +208,16 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE episode ADD COLUMN still_url TEXT;
     ALTER TABLE episode ADD COLUMN runtime_min INTEGER;
     "#,
+    // 7: folders merged into another series with the same provider id, so a
+    // rescan finds the merged series instead of recreating the old one.
+    r#"
+    CREATE TABLE series_alias (
+        source_id INTEGER NOT NULL REFERENCES source(id) ON DELETE CASCADE,
+        group_key TEXT NOT NULL,
+        series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        PRIMARY KEY (source_id, group_key)
+    );
+    "#,
 ];
 
 pub(crate) struct Db(Mutex<Connection>);

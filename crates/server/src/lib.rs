@@ -17,6 +17,7 @@ use axum::{Json, Router};
 use rpimc_library::Library;
 use rpimc_player::{Player, PlayerStatus};
 use rpimc_scrape::Http;
+use rpimc_scrape::anilist::AniList;
 use rpimc_scrape::tmdb::Tmdb;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
@@ -39,6 +40,8 @@ pub struct AppState {
     events: broadcast::Sender<Event>,
     rescan: mpsc::Sender<()>,
     tmdb: Option<Arc<Tmdb>>,
+    /// For anime fix-match searches; needs no key.
+    anilist: Arc<AniList>,
     /// Fetches episode stills when first shown.
     http: Arc<dyn Http>,
     scrape_wake: Arc<Notify>,
@@ -82,6 +85,7 @@ pub struct Services {
     pub rescan: mpsc::Sender<()>,
     /// For manual-match searches; None without a TMDB key.
     pub tmdb: Option<Arc<Tmdb>>,
+    pub anilist: Arc<AniList>,
     pub http: Arc<dyn Http>,
     /// Tells the scraper a film was queued.
     pub scrape_wake: Arc<Notify>,
@@ -95,6 +99,7 @@ impl AppState {
             events,
             rescan,
             tmdb,
+            anilist,
             http,
             scrape_wake,
         } = services;
@@ -110,6 +115,7 @@ impl AppState {
             events,
             rescan,
             tmdb,
+            anilist,
             http,
             scrape_wake,
         })

@@ -27,7 +27,7 @@ pub struct Scraper {
     pub tmdb: Option<Arc<Tmdb>>,
     pub omdb: Option<Omdb>,
     /// Needs no key, so always on outside tests.
-    pub anilist: Option<AniList>,
+    pub anilist: Option<Arc<AniList>>,
     /// English anime titles over romaji (the UI language is English).
     pub prefer_english: bool,
     pub events: broadcast::Sender<Event>,
@@ -556,7 +556,7 @@ mod tests {
             http: http.clone(),
             tmdb: Some(Arc::new(Tmdb::new(http.clone(), "eyJtest", "en-US", "US"))),
             omdb: None,
-            anilist: Some(AniList::new(http.clone())),
+            anilist: Some(Arc::new(AniList::new(http.clone()))),
             prefer_english: true,
             events: tx,
             wake: Default::default(),

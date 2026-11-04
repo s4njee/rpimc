@@ -140,6 +140,7 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
         omdb = omdb.is_some(),
         "metadata providers"
     );
+    let anilist = Arc::new(rpimc_scrape::anilist::AniList::new(http.clone()));
     let scrape_wake = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(
         scrape_task::Scraper {
@@ -147,7 +148,7 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
             http: http.clone(),
             tmdb: tmdb.clone(),
             omdb,
-            anilist: Some(rpimc_scrape::anilist::AniList::new(http.clone())),
+            anilist: Some(anilist.clone()),
             prefer_english: config.scrape.language.starts_with("en"),
             events: events.clone(),
             wake: scrape_wake.clone(),
@@ -183,6 +184,7 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
         events,
         rescan,
         tmdb,
+        anilist,
         http,
         scrape_wake,
     };

@@ -59,7 +59,8 @@ impl Scraper {
             }
         };
         let meta = anime_metadata(&media, self.prefer_english);
-        blocking(lib, move |l| {
+        // Another folder of the same show may have taken this one in.
+        let series_id = blocking(lib, move |l| {
             l.apply_series_metadata(series_id, &meta, Origin::Provider)
         })
         .await
@@ -99,11 +100,16 @@ impl Scraper {
         };
         let details = tmdb.tv(tmdb_id).await?;
         let meta = show_metadata(&details);
-        blocking(lib, move |l| {
+        // Another folder of the same show may have taken this one in.
+        let series_id = blocking(lib, move |l| {
             l.apply_series_metadata(series_id, &meta, Origin::Provider)
         })
         .await
         .map_err(local_err)?;
+        // A merge brings the other folder's seasons.
+        let query = blocking(lib, move |l| l.series_query(series_id))
+            .await
+            .map_err(local_err)?;
 
         let listed: Vec<u32> = details.seasons.iter().map(|s| s.0).collect();
         let wanted: Vec<u32> = if query.dated {
@@ -198,7 +204,9 @@ fn anime_status(status: &str) -> &str {
 pub fn anime_metadata(m: &Media, prefer_english: bool) -> SeriesMetadata {
     SeriesMetadata {
         anilist_id: Some(m.id),
-        title: Some(m.title(prefer_english).to_owned()),
+        // "Little Witch Academia (TV)": AniList's way to tell it from the
+        // film, which the series page doesn't need.
+        title: Some(m.title(prefer_english).trim_end_matches(" (TV)").to_owned()),
         original_title: m.native.clone(),
         year: m.year,
         overview: m.description.clone(),

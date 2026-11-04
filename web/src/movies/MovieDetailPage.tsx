@@ -186,9 +186,18 @@ export function MovieDetailPage(props: { id: number; onClose: () => void; onMove
 
             <Show when={fixing()}>
               <FixMatchDialog
-                id={props.id}
+                heading="Which film is this?"
                 title={d().card.title}
                 year={d().card.year}
+                search={async (q, year) =>
+                  (await api.candidates(props.id, q, year)).map((c) => ({
+                    id: c.tmdb_id,
+                    title: c.title,
+                    meta: [c.year, c.original_title !== c.title ? c.original_title : null].filter(Boolean).join(' · '),
+                    posterUrl: c.poster_url,
+                  }))
+                }
+                choose={async (c) => (await api.match(props.id, c.id)).movie_id}
                 onClose={(movedTo) => {
                   setFixing(false);
                   if (movedTo !== null && movedTo !== props.id) props.onMoved(movedTo);

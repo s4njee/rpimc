@@ -1,7 +1,9 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { api, subscribe } from '../api/client';
 import type { EpisodeEntry } from '../api/generated/EpisodeEntry';
+import type { SeriesCandidate } from '../api/generated/SeriesCandidate';
 import type { SeriesDetail } from '../api/generated/SeriesDetail';
+import { FixMatchDialog } from '../movies/FixMatchDialog';
 import { clock } from '../movies/model';
 import { nav, onBack, onFocus, pushTrap, toast } from '../ui';
 
@@ -26,6 +28,28 @@ export function episodeCode(e: EpisodeEntry): string {
   return e.air_date ?? '';
 }
 
+const FORMATS: Record<string, string> = {
+  TV: 'TV',
+  TV_SHORT: 'TV short',
+  MOVIE: 'Film',
+  OVA: 'OVA',
+  ONA: 'ONA',
+  SPECIAL: 'Special',
+  MUSIC: 'Music video',
+};
+
+/** The line under a candidate's title in the fix-match dialog. */
+export function candidateMeta(c: SeriesCandidate): string {
+  return [
+    c.year,
+    c.format ? (FORMATS[c.format] ?? c.format) : null,
+    c.episodes && c.format !== 'MOVIE' ? `${c.episodes} ${c.episodes === 1 ? 'episode' : 'episodes'}` : null,
+    c.original_title !== c.title ? c.original_title : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 const minutes = (s: number) => `${Math.max(1, Math.round(s / 60))}m`;
 
 /** "Episode 13 · Sat 9 Nov" for the next episode to air, if any is due. */
@@ -45,8 +69,9 @@ export function airing(d: Pick<SeriesDetail, 'next_episode' | 'next_airing_at'>,
  * Episode rows are windowed, so a 1,000-episode anime costs what a short
  * season does.
  */
-export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
+export function SeriesDetailPage(props: { id: number; onClose: () => void; onMoved: (id: number) => void }) {
   const [detail, setDetail] = createSignal<SeriesDetail | null>(null);
+  const [fixing, setFixing] = createSignal(false);
   const [seasonIndex, setSeasonIndex] = createSignal(0);
   const [focusIndex, setFocusIndex] = createSignal(0);
   let list!: HTMLDivElement;
@@ -91,6 +116,15 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
     }
   }
 
+  async function refresh() {
+    try {
+      await api.refreshSeries(props.id);
+      toast('Refreshing details', 2500);
+    } catch (e) {
+      toast(`Can't refresh: ${(e as Error).message}`, 6000);
+    }
+  }
+
   function chooseSeason(i: number) {
     setSeasonIndex(i);
     setFocusIndex(0);
@@ -110,6 +144,7 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
       if (el.classList.contains('episode')) setFocusIndex(Number(el.dataset.index));
     });
     const stopBack = onBack(() => {
+      if (fixing()) return false;
       props.onClose();
       return true;
     });
@@ -171,8 +206,8 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
                 <Show when={d().overview}>{(o) => <p class="series-overview">{o()}</p>}</Show>
               </div>
 
-              <Show when={d().seasons.length > 1}>
-                <div class="season-chips">
+              <div class="season-chips">
+                <Show when={d().seasons.length > 1}>
                   <span class="season-label">Season</span>
                   <For each={d().seasons}>
                     {(s, i) => (
@@ -186,8 +221,16 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
                       </div>
                     )}
                   </For>
+                </Show>
+                <div class="series-actions">
+                  <div class="chip" data-focusable on:activate={() => setFixing(true)}>
+                    Fix match
+                  </div>
+                  <div class="chip" data-focusable on:activate={() => void refresh()}>
+                    Refresh
+                  </div>
                 </div>
-              </Show>
+              </div>
 
               <div class="episode-viewport">
                 <div
@@ -252,6 +295,28 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
                 </div>
               </div>
             </div>
+            <Show when={fixing()}>
+              <FixMatchDialog
+                heading={d().kind === 'anime' ? 'Which anime is this?' : 'Which show is this?'}
+                title={d().card.title}
+                year={d().card.year}
+                search={async (q, year) =>
+                  (await api.seriesCandidates(props.id, q, year)).map((c) => ({
+                    id: c.id,
+                    title: c.title,
+                    meta: candidateMeta(c),
+                    posterUrl: c.poster_url,
+                  }))
+                }
+                choose={async (c) => (await api.matchSeries(props.id, c.id)).series_id}
+                onClose={(movedTo) => {
+                  setFixing(false);
+                  if (movedTo !== null && movedTo !== props.id) return props.onMoved(movedTo);
+                  void load(false);
+                  queueMicrotask(() => nav.focus(page.querySelector<HTMLElement>('.series-actions .chip') ?? undefined));
+                }}
+              />
+            </Show>
           </>
         )}
       </Show>

@@ -739,3 +739,147 @@ fn series_metadata_respects_locks_and_fills_episodes() {
     f.lib.enqueue_series(jobs[1].movie_id, "tmdb").unwrap();
     assert_eq!(f.lib.next_series_jobs("tmdb", 10).unwrap().len(), 1);
 }
+
+#[test]
+fn folders_of_one_show_merge_and_stay_merged() {
+    let (f, anime) = series_fixture("series-merge", SourceKind::Anime);
+    let root = PathBuf::from(&anime.path);
+    touch(&root.join("[KH] Erased (BD 1080p)/Erased - 01.mkv"), b"a1");
+    touch(&root.join("[KH] Erased (BD 1080p)/Erased - 02.mkv"), b"a2");
+    touch(
+        &root.join("Boku dake ga Inai Machi/Boku dake ga Inai Machi - 02.mkv"),
+        b"b2",
+    );
+    touch(
+        &root.join("Boku dake ga Inai Machi/Boku dake ga Inai Machi - 03.mkv"),
+        b"b3",
+    );
+    f.lib.scan(&anime, |_| {}).unwrap();
+    let cards = f.lib.series_cards(SourceKind::Anime).unwrap();
+    assert_eq!(cards.len(), 2);
+    let id = |t: &str| cards.iter().find(|c| c.title == t).unwrap().id;
+    let (erased, boku) = (id("Erased"), id("Boku dake ga Inai Machi"));
+
+    // Ep 2 of the second folder was watched.
+    let boku2 = f.lib.series_detail(boku).unwrap().unwrap().seasons[0].episodes[0].id;
+    f.lib.set_item_watched(Item::Episode(boku2), true).unwrap();
+
+    let meta = SeriesMetadata {
+        anilist_id: Some(21234),
+        title: Some("ERASED".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.lib
+            .apply_series_metadata(erased, &meta, Origin::Provider)
+            .unwrap(),
+        erased
+    );
+    assert_eq!(
+        f.lib
+            .apply_series_metadata(boku, &meta, Origin::Provider)
+            .unwrap(),
+        erased,
+        "merged into the first"
+    );
+
+    let check = |f: &Fixture| {
+        let cards = f.lib.series_cards(SourceKind::Anime).unwrap();
+        assert_eq!(cards.len(), 1);
+        let d = f.lib.series_detail(cards[0].id).unwrap().unwrap();
+        let eps = &d.seasons[0].episodes;
+        assert_eq!(
+            eps.iter().map(|e| e.episode).collect::<Vec<_>>(),
+            [Some(1), Some(2), Some(3)]
+        );
+        assert!(eps[1].watched, "play state follows the merge");
+        assert_eq!(
+            f.lib.item_files(Item::Episode(eps[1].id)).unwrap().len(),
+            2,
+            "both copies are versions"
+        );
+    };
+    check(&f);
+    f.lib.scan(&anime, |_| {}).unwrap();
+    check(&f);
+}
+
+#[test]
+fn a_manual_series_match_is_locked_and_refetched() {
+    let (f, anime) = series_fixture("series-manual", SourceKind::Anime);
+    let root = PathBuf::from(&anime.path);
+    touch(&root.join("Little Witch Academia S01/LWA - 01.mkv"), b"1");
+    f.lib.scan(&anime, |_| {}).unwrap();
+    let id = f.lib.series_cards(SourceKind::Anime).unwrap()[0].id;
+    let job = f.lib.next_series_jobs("anilist", 1).unwrap()[0];
+    f.lib.series_job_done(job.id).unwrap();
+    // A wrong automatic match, with its poster.
+    let wrong = SeriesMetadata {
+        anilist_id: Some(14227),
+        format: Some("MOVIE".into()),
+        ..Default::default()
+    };
+    f.lib
+        .apply_series_metadata(id, &wrong, Origin::Provider)
+        .unwrap();
+    let poster = f.root.join("wrong.jpg");
+    touch(&poster, b"jpg");
+    f.lib
+        .set_series_provider_art(id, ArtKind::Poster, &poster)
+        .unwrap();
+
+    assert_eq!(f.lib.set_series_manual_match(id, 21858).unwrap(), id);
+    let q = f.lib.series_query(id).unwrap();
+    assert_eq!(
+        (q.anilist_id, q.match_state.as_str()),
+        (Some(21858), "manual")
+    );
+    assert!(
+        f.lib.missing_series_art(id).unwrap().poster,
+        "the wrong poster is dropped"
+    );
+    assert_eq!(
+        f.lib.next_series_jobs("anilist", 5).unwrap().len(),
+        1,
+        "queued to fetch details"
+    );
+    // A provider can't move it back.
+    f.lib
+        .apply_series_metadata(id, &wrong, Origin::Provider)
+        .unwrap();
+    assert_eq!(f.lib.series_query(id).unwrap().anilist_id, Some(21858));
+}
+
+#[test]
+fn a_provider_cannot_merge_away_a_locked_match() {
+    let (f, anime) = series_fixture("series-locked-merge", SourceKind::Anime);
+    let root = PathBuf::from(&anime.path);
+    touch(&root.join("Show A/A - 01.mkv"), b"a");
+    touch(&root.join("Show B/B - 01.mkv"), b"b");
+    f.lib.scan(&anime, |_| {}).unwrap();
+    let cards = f.lib.series_cards(SourceKind::Anime).unwrap();
+    let (a, b) = (cards[0].id, cards[1].id);
+    f.lib.set_series_manual_match(a, 1).unwrap();
+    f.lib
+        .apply_series_metadata(
+            b,
+            &SeriesMetadata {
+                anilist_id: Some(2),
+                ..Default::default()
+            },
+            Origin::Provider,
+        )
+        .unwrap();
+    // A provider answer for A naming B's entry changes nothing.
+    let other = SeriesMetadata {
+        anilist_id: Some(2),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.lib
+            .apply_series_metadata(a, &other, Origin::Provider)
+            .unwrap(),
+        a
+    );
+    assert_eq!(f.lib.series_cards(SourceKind::Anime).unwrap().len(), 2);
+}

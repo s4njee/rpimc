@@ -1,23 +1,28 @@
 import { For, Show, createSignal, onCleanup, onMount } from 'solid-js';
-import { api } from '../api/client';
-import type { MatchCandidate } from '../api/generated/MatchCandidate';
 import { nav, onBack, pushTrap, toast } from '../ui';
 
+/** One entry to choose from, whatever the provider. */
+export type Choice = { id: number; title: string; meta: string; posterUrl: string | null };
+
 /**
- * Pick the right TMDB film for a wrong or missing match (S2.8). Opens with
- * results for the film's current title and year; the search text can be
- * edited with a keyboard. A choice locks the match and refetches everything.
+ * Pick the right provider entry for a wrong or missing match (S2.8): a TMDB
+ * film, an AniList anime, a TMDB series. Opens with results for the current
+ * title and year; the search text can be edited with a keyboard. A choice
+ * locks the match and refetches everything.
  */
 export function FixMatchDialog(props: {
-  id: number;
+  heading: string;
   title: string;
   year: number | null;
-  /** The film's id after the match (it may merge into another), or null if cancelled. */
+  search: (q: string, year: number | undefined) => Promise<Choice[]>;
+  /** Records the choice; resolves to the item's id afterwards (it may merge into another). */
+  choose: (c: Choice) => Promise<number>;
+  /** The item's id after the match, or null if cancelled. */
   onClose: (movedTo: number | null) => void;
 }) {
   const [query, setQuery] = createSignal(props.title);
   const [year, setYear] = createSignal(props.year ? String(props.year) : '');
-  const [results, setResults] = createSignal<MatchCandidate[] | null>(null);
+  const [results, setResults] = createSignal<Choice[] | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   let dialog!: HTMLDivElement;
 
@@ -26,18 +31,18 @@ export function FixMatchDialog(props: {
     setError(null);
     try {
       const y = Number(year());
-      setResults(await api.candidates(props.id, query(), y > 1800 ? y : undefined));
+      setResults(await props.search(query(), y > 1800 ? y : undefined));
       queueMicrotask(() => nav.focus(dialog.querySelector<HTMLElement>('.candidate') ?? undefined));
     } catch (e) {
       setError((e as Error).message);
     }
   }
 
-  async function choose(c: MatchCandidate) {
+  async function choose(c: Choice) {
     try {
-      const { movie_id } = await api.match(props.id, c.tmdb_id);
-      toast(`Matched to ${c.title}${c.year ? ` (${c.year})` : ''}`, 3000);
-      props.onClose(movie_id);
+      const id = await props.choose(c);
+      toast(`Matched to ${c.title}`, 3000);
+      props.onClose(id);
     } catch (e) {
       toast(`Couldn't match: ${(e as Error).message}`, 6000);
     }
@@ -61,7 +66,7 @@ export function FixMatchDialog(props: {
   return (
     <div class="dialog-backdrop">
       <div class="dialog fix-match" data-region="dialog" ref={dialog}>
-        <h2>Which film is this?</h2>
+        <h2>{props.heading}</h2>
         <div class="search-row">
           <input
             class="field"
@@ -93,13 +98,11 @@ export function FixMatchDialog(props: {
                   {(c) => (
                     <div class="candidate" data-focusable on:activate={() => void choose(c)}>
                       <div class="candidate-poster">
-                        <Show when={c.poster_url}>{(url) => <img src={url()} alt="" />}</Show>
+                        <Show when={c.posterUrl}>{(url) => <img src={url()} alt="" />}</Show>
                       </div>
                       <div class="candidate-text">
                         <div class="candidate-title">{c.title}</div>
-                        <div class="candidate-meta">
-                          {[c.year, c.original_title !== c.title ? c.original_title : null].filter(Boolean).join(' · ')}
-                        </div>
+                        <div class="candidate-meta">{c.meta}</div>
                       </div>
                     </div>
                   )}

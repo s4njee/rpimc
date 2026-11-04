@@ -672,9 +672,24 @@ short names for longer titles (Mushoku Tensei, Hetalia), and a test folder:
 work for fix-match. Two folders of one show (ERASED) are two series until
 series merge by provider id, as films do.
 
+Series merge and fix-match (schema v7):
+
+- A provider id another series of the same kind has merges the two (two
+  folders of one show, on one share or two): episodes move across, an
+  episode both have keeps both files as versions, play state combines, and
+  `series_alias` sends the old folder to the merged series on rescans. Only
+  ids that apply can merge, so a provider never merges away a series whose
+  match the owner locked. On neo the two ERASED folders became one.
+- Fix match on the series page (with Refresh): the film dialog is now
+  generic over search and choose. Anime search AniList (no key), ranked by
+  the matcher's score; shows search TMDB. A choice locks the id, drops the
+  old match's artwork, merges if another folder has that entry and
+  refetches. Little Witch Academia S01 → the 2017 TV series on neo.
+
 Left in M3: TMDB TV against the real library (needs the key), S2.6 anime
 episode mapping (absolute numbers across the sequel chain, TMDB episode
-titles for anime), series fix-match; collection folders ("Mobile Suit Gundam Complete Collection",
+titles for anime; also needed where merged folders number one season
+differently, as ERASED's "01–12" and "S01E01–12" now sit side by side); collection folders ("Mobile Suit Gundam Complete Collection",
 "Studio Ghibli") merge into one series until matched or split by
 series.json; anime films (Akira) show as one-episode series until AniList
 says they are films.
