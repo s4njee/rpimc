@@ -4,4 +4,8 @@ export type PlayRequest = {
 /**
  * Ignore the resume point.
  */
-from_start: boolean, };
+from_start: boolean, 
+/**
+ * A specific version; the best one when absent.
+ */
+file_id: number | null, };

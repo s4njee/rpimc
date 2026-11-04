@@ -50,6 +50,8 @@ fn app(name: &str) -> TestApp {
         player,
         events: broadcast::channel(16).0,
         rescan: mpsc::channel(1).0,
+        tmdb: None,
+        scrape_wake: Default::default(),
     };
     let state = AppState::new("test-host".into(), "none".into(), services);
     let router = router(state.clone(), &dir.join("web"));
@@ -157,4 +159,42 @@ async fn playing_an_unknown_film_is_an_error_not_a_hang() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(!app.state.player.busy());
+}
+
+#[tokio::test]
+async fn detail_and_manual_match() {
+    let app = app("detail");
+    let (_, body) = get_json(&app, "/api/movies").await;
+    let id = body[0]["id"].as_i64().unwrap();
+    let (status, detail) = get_json(&app, &format!("/api/movies/{id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["card"]["title"], "Heat");
+    assert_eq!(detail["files"].as_array().unwrap().len(), 1);
+
+    let res = app
+        .router
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/movies/{id}/match"),
+            r#"{"tmdb_id":949}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let (_, detail) = get_json(&app, &format!("/api/movies/{id}")).await;
+    assert_eq!(detail["tmdb_id"], 949);
+    assert_eq!(detail["card"]["match_state"], "manual");
+
+    let (status, _) = get_json(&app, "/api/movies/9999").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn candidates_need_a_tmdb_key() {
+    let app = app("candidates");
+    let (_, body) = get_json(&app, "/api/movies").await;
+    let id = body[0]["id"].as_i64().unwrap();
+    let (status, body) = get_json(&app, &format!("/api/movies/{id}/candidates")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body["error"].as_str().unwrap().contains("secrets.toml"));
 }

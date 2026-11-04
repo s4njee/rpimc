@@ -536,3 +536,38 @@ Done: F0.1 (CI written but not yet run: no remote; `npm run dev` untested while 
 `tools/bench.sh` on neo: 57.9 fps, p95 17.4 ms, p99 34 ms with 1,500 cards: PASS.
 
 F0.6: `rpimc.service` is installed and enabled on neo and runs rpimc as the user with cage and Chromium; HDR through the service with /opt/rpimc-mpv: 4K@23.976, BT2020_RGB, 12-bit, P030, interface back after. Not yet measured: power-on to menu (≤ 20 s), which needs a reboot.
+
+### M2 — in progress, 2026-11-03
+
+Built and tested without provider keys (104 Rust tests, 15 UI tests):
+
+- S2.1: `crates/scrape`: HTTP trait with live, replay and record
+  implementations; per-provider pacing with pause on 429; errors sorted into
+  auth / rate limit / transport / bad; credential redaction (fixture names
+  ignore credentials entirely). Persisted `scrape_job` queue (schema v2) with
+  backoff; a refused key disables that provider and tells the UI.
+- S2.2: Kodi `movie.nfo` / `<file>.nfo` (XML or URL-only) imported as locked
+  fields; an NFO TMDB id skips the search; an IMDb id goes through TMDB's
+  find endpoint.
+- S2.3: TMDB search (with year, then without), scoring with accent folding and
+  apostrophe handling, auto-accept only with a clear lead; details, credits,
+  certification by region, images (UI-language posters, text-free backdrops,
+  clear logos). Two files with one TMDB id merge into one film, with an alias
+  so a rescan keeps them merged. A 60-name corpus test (`crates/scrape/tests/corpus.tsv`)
+  waits for fixtures: `cargo run -p rpimc -- record-fixtures` with a key.
+- S2.7: OMDb IMDb / Rotten Tomatoes / Metacritic ratings, refreshed after 30 days.
+- S2.8: fix-match dialog (search text and year, poster candidates); the match
+  locks and refetches. An Unmatched filter on the grid stands in for the
+  Settings list until M5.
+- S2.9: originals in `~/.local/share/rpimc/art`, derivatives (card, hero,
+  logo) in the cache, `sweep_art` removes what no film uses (not yet
+  scheduled).
+- U4.2: movie page with backdrop and scrim, logo or title, metadata pills,
+  ratings, plot, credits, Resume / Start over / Play, version picker,
+  watched toggle, Fix match, Refresh.
+
+On neo: deployed; the database migrated to v2 with its films queued.
+
+Left in M2: a TMDB key in `~/.config/rpimc/secrets.toml` (and optionally
+OMDb), then recording the fixtures, checking the corpus bar, matching a real
+library on neo, and scheduling the weekly art sweep.

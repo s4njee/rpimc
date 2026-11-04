@@ -157,9 +157,13 @@ pub(crate) fn scan_movies(
         }
 
         let movie_id: i64 = match tx
-            .query_row("SELECT id FROM movie WHERE group_key = ?1", [&f.key], |r| {
-                r.get(0)
-            })
+            // A key merged into another film (same TMDB id) leads there.
+            .query_row(
+                "SELECT id FROM movie WHERE group_key = ?1
+                 UNION ALL SELECT movie_id FROM movie_alias WHERE group_key = ?1 LIMIT 1",
+                [&f.key],
+                |r| r.get(0),
+            )
             .optional()?
         {
             Some(id) => id,
@@ -168,7 +172,13 @@ pub(crate) fn scan_movies(
                     "INSERT INTO movie (group_key, title, sort_title, year, added_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![f.key, f.title, sort_title(&f.title), (f.year > 0).then_some(f.year), added_at],
                 )?;
-                tx.last_insert_rowid()
+                let id = tx.last_insert_rowid();
+                // New films wait for a match.
+                tx.execute(
+                    "INSERT INTO scrape_job (movie_id, provider) VALUES (?1, 'tmdb')",
+                    [id],
+                )?;
+                id
             }
         };
         touched_movies.insert(movie_id);

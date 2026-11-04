@@ -1,16 +1,30 @@
 import type { MovieCard } from '../api/generated/MovieCard';
 
 export type Sort = 'title' | 'year' | 'added';
-export type Filter = 'all' | 'unwatched' | '4k' | 'hdr';
+export type Filter = 'all' | 'unwatched' | '4k' | 'hdr' | 'unmatched';
 
 export const SORT_LABELS: Record<Sort, string> = { title: 'A–Z', year: 'Year', added: 'Recently added' };
-export const FILTER_LABELS: Record<Filter, string> = { all: 'All', unwatched: 'Unwatched', '4k': '4K', hdr: 'HDR' };
+export const FILTER_LABELS: Record<Filter, string> = {
+  all: 'All',
+  unwatched: 'Unwatched',
+  '4k': '4K',
+  hdr: 'HDR',
+  unmatched: 'Unmatched',
+};
 
 const is4k = (m: MovieCard) => (m.height ?? 0) >= 2000;
 
 export function view(movies: MovieCard[], filter: Filter, sort: Sort): MovieCard[] {
   const kept = movies.filter((m) =>
-    filter === 'unwatched' ? !m.watched : filter === '4k' ? is4k(m) : filter === 'hdr' ? m.hdr !== null : true,
+    filter === 'unwatched'
+      ? !m.watched
+      : filter === '4k'
+        ? is4k(m)
+        : filter === 'hdr'
+          ? m.hdr !== null
+          : filter === 'unmatched'
+            ? m.match_state === 'unmatched'
+            : true,
   );
   const byTitle = (a: MovieCard, b: MovieCard) => a.sort_title.localeCompare(b.sort_title) || (a.year ?? 0) - (b.year ?? 0);
   switch (sort) {
@@ -58,6 +72,7 @@ export function fakeMovies(count: number): MovieCard[] {
       year: 1968 + ((i * 7) % 57),
       added_at: i,
       has_poster: false,
+      match_state: 'matched',
       height: i % 3 === 0 ? 2160 : 1080,
       hdr: i % 5 === 0 ? 'hdr10' : null,
       duration_s: 6000,
@@ -65,4 +80,38 @@ export function fakeMovies(count: number): MovieCard[] {
       watched: i % 11 === 0,
     };
   });
+}
+
+/** "2h 50m" from minutes. */
+export function runtime(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes % 60);
+  return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+}
+
+const RATING_LABELS: Record<string, (v: number) => string> = {
+  imdb: (v) => `IMDb ${v.toFixed(1)}`,
+  rotten_tomatoes: (v) => `Rotten Tomatoes ${Math.round(v)}%`,
+  metacritic: (v) => `Metacritic ${Math.round(v)}`,
+  tmdb: (v) => `TMDB ${v.toFixed(1)}`,
+};
+
+export function ratingLabel(source: string, value: number): string {
+  return (RATING_LABELS[source] ?? ((v: number) => `${source} ${v}`))(value);
+}
+
+interface VersionLike {
+  edition: string | null;
+  part: number;
+  probe: { video: { height: number; hdr: string | null } | null } | null;
+}
+
+/** "2160p HDR10 · Final Cut", for the version picker. */
+export function versionLabel(f: VersionLike): string {
+  const v = f.probe?.video;
+  const parts: string[] = [];
+  if (v) parts.push(`${v.height >= 2000 ? '4K' : `${v.height}p`}${v.hdr ? ` ${v.hdr.startsWith('dv') ? 'Dolby Vision' : v.hdr.toUpperCase()}` : ''}`);
+  if (f.edition) parts.push(f.edition);
+  if (f.part > 0) parts.push(`part ${f.part}`);
+  return parts.join(' · ') || 'Version';
 }

@@ -5,6 +5,10 @@
  */
 export type MovieCard = { id: number, title: string, sort_title: string, year: number | null, added_at: number, has_poster: boolean, 
 /**
+ * "pending", "matched", "unmatched" or "manual".
+ */
+match_state: string, 
+/**
  * Best available version.
  */
 height: number | null, hdr: string | null, duration_s: number | null, position_s: number, watched: boolean, };

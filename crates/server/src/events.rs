@@ -31,6 +31,16 @@ pub enum Event {
     Player {
         status: PlayerStatus,
     },
+    /// Films still waiting for a provider (0 when matching is done).
+    Matching {
+        provider: String,
+        pending: u32,
+    },
+    /// A provider stopped working until the owner acts (e.g. a refused key).
+    ProviderProblem {
+        provider: String,
+        message: String,
+    },
 }
 
 /// Re-sends player updates as events and keeps the latest for new pages.

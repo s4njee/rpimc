@@ -18,6 +18,8 @@ pub struct Task {
     pub every: Duration,
     pub probe_jobs: usize,
     pub ffprobe: String,
+    /// Tells the scraper new films may be waiting.
+    pub scrape_wake: Arc<tokio::sync::Notify>,
 }
 
 pub async fn run(mut task: Task) {
@@ -25,6 +27,7 @@ pub async fn run(mut task: Task) {
         for source in task.sources.iter().filter(|s| s.kind == SourceKind::Movies) {
             scan(&task, source).await;
         }
+        task.scrape_wake.notify_one();
         probe_pass(&task).await;
         tokio::select! {
             _ = task.rescan.recv() => info!("rescan requested"),

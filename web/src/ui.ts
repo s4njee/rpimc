@@ -14,16 +14,36 @@ declare module 'solid-js' {
 
 const focusListeners = new Set<(el: HTMLElement) => void>();
 
-/** The one spatial navigator; screens listen for focus with `onFocus`. */
-export const nav = createNav({ onFocus: (el) => focusListeners.forEach((fn) => fn(el)) });
+/**
+ * The one spatial navigator; screens listen for focus with `onFocus`. A
+ * focused text field also takes the keyboard so typing goes into it.
+ */
+export const nav = createNav({
+  onFocus: (el) => {
+    if (el instanceof HTMLInputElement) el.focus();
+    else if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+    focusListeners.forEach((fn) => fn(el));
+  },
+});
 
 export function onFocus(fn: (el: HTMLElement) => void): () => void {
   focusListeners.add(fn);
   return () => focusListeners.delete(fn);
 }
 
-/** While set, D-pad moves stay inside this region (an open dialog). */
-export const [trap, setTrap] = createSignal<string | null>(null);
+/**
+ * While set, D-pad moves stay inside this region: a screen or dialog on top.
+ * A stack, so a dialog over the detail page hands focus back when it closes.
+ */
+const [traps, setTraps] = createSignal<string[]>([]);
+export const trap = () => traps().at(-1) ?? null;
+export function pushTrap(region: string): () => void {
+  setTraps((t) => [...t, region]);
+  return () => setTraps((t) => {
+    const i = t.lastIndexOf(region);
+    return i < 0 ? t : [...t.slice(0, i), ...t.slice(i + 1)];
+  });
+}
 
 const [toastText, setToastText] = createSignal<string | null>(null);
 export { toastText };

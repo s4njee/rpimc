@@ -1,6 +1,9 @@
 import type { Event } from './generated/Event';
 import type { Health } from './generated/Health';
+import type { MatchCandidate } from './generated/MatchCandidate';
+import type { MatchResponse } from './generated/MatchResponse';
 import type { MovieCard } from './generated/MovieCard';
+import type { MovieDetail } from './generated/MovieDetail';
 import type { PlayResponse } from './generated/PlayResponse';
 import type { ReadyReport } from './generated/ReadyReport';
 
@@ -26,37 +29,59 @@ const post = <T>(path: string, body: unknown = {}) =>
 export const api = {
   health: () => request<Health>('/api/health'),
   movies: () => request<MovieCard[]>('/api/movies'),
+  movie: (id: number) => request<MovieDetail>(`/api/movies/${id}`),
   posterUrl: (id: number) => `/api/movies/${id}/poster`,
-  play: (id: number, fromStart: boolean) => post<PlayResponse>(`/api/movies/${id}/play`, { from_start: fromStart }),
+  backdropUrl: (id: number) => `/api/movies/${id}/backdrop`,
+  logoUrl: (id: number) => `/api/movies/${id}/logo`,
+  play: (id: number, fromStart: boolean, fileId: number | null = null) =>
+    post<PlayResponse>(`/api/movies/${id}/play`, { from_start: fromStart, file_id: fileId }),
   stop: () => post<void>('/api/player/stop'),
   setWatched: (id: number, watched: boolean) => post<void>(`/api/movies/${id}/watched`, { watched }),
+  candidates: (id: number, q?: string, year?: number) => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (year) params.set('year', String(year));
+    return request<MatchCandidate[]>(`/api/movies/${id}/candidates?${params}`);
+  },
+  match: (id: number, tmdbId: number) => post<MatchResponse>(`/api/movies/${id}/match`, { tmdb_id: tmdbId }),
+  refresh: (id: number) => post<void>(`/api/movies/${id}/refresh`),
   rescan: () => post<void>('/api/library/scan'),
   /** Tells the backend the page is up; the HDR handoff waits on this. */
   ready: (report: ReadyReport) => post('/api/ui/ready', report),
   bench: (result: unknown) => post('/api/bench', result),
 };
 
-/** Server events, reconnecting with backoff; the backend restarts on deploys. */
-export function subscribe(onEvent: (e: Event) => void, onConnect: () => void): () => void {
-  let socket: WebSocket | null = null;
-  let closed = false;
-  let delay = 500;
-  const connect = () => {
-    socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/events`);
-    socket.onopen = () => {
-      delay = 500;
-      onConnect();
-    };
-    socket.onmessage = (msg) => onEvent(JSON.parse(msg.data) as Event);
-    socket.onclose = () => {
-      if (closed) return;
-      setTimeout(connect, delay);
-      delay = Math.min(delay * 2, 10_000);
-    };
-  };
-  connect();
+type Listener = (e: Event) => void;
+const listeners = new Set<Listener>();
+const connectListeners = new Set<() => void>();
+let socket: WebSocket | null = null;
+
+/**
+ * Server events. One socket for the page, shared by every screen, which
+ * reconnects with backoff (the backend restarts on deploys); `onConnect`
+ * runs after each (re)connect so a screen can refetch what it missed.
+ */
+export function subscribe(onEvent: Listener, onConnect: () => void = () => {}): () => void {
+  listeners.add(onEvent);
+  connectListeners.add(onConnect);
+  if (!socket) connect(500);
   return () => {
-    closed = true;
-    socket?.close();
+    listeners.delete(onEvent);
+    connectListeners.delete(onConnect);
+  };
+}
+
+function connect(delay: number) {
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/events`);
+  socket.onopen = () => {
+    delay = 500;
+    connectListeners.forEach((fn) => fn());
+  };
+  socket.onmessage = (msg) => {
+    const event = JSON.parse(msg.data) as Event;
+    listeners.forEach((fn) => fn(event));
+  };
+  socket.onclose = () => {
+    setTimeout(() => connect(Math.min(delay * 2, 10_000)), delay);
   };
 }

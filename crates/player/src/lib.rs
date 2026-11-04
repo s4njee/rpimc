@@ -208,8 +208,13 @@ impl Player {
     }
 
     /// Starts a film and returns once mpv is running. `from_start` ignores
-    /// the resume point.
-    pub async fn play(&self, movie_id: i64, from_start: bool) -> Result<Route> {
+    /// the resume point; `file_id` picks a version (else the best one).
+    pub async fn play(
+        &self,
+        movie_id: i64,
+        from_start: bool,
+        file_id: Option<i64>,
+    ) -> Result<Route> {
         let (stop_tx, stop_rx) = mpsc::channel(1);
         {
             let mut stop = self.inner.stop.lock().unwrap_or_else(|e| e.into_inner());
@@ -218,7 +223,7 @@ impl Player {
             }
             *stop = Some(stop_tx);
         }
-        let result = self.start(movie_id, from_start, stop_rx).await;
+        let result = self.start(movie_id, from_start, file_id, stop_rx).await;
         if let Err(e) = &result {
             *self.inner.stop.lock().unwrap_or_else(|e| e.into_inner()) = None;
             let mut status = PlayerStatus::idle();
@@ -245,6 +250,7 @@ impl Player {
         &self,
         movie_id: i64,
         from_start: bool,
+        file_id: Option<i64>,
         stop_rx: mpsc::Receiver<()>,
     ) -> Result<Route> {
         let inner = &self.inner;
@@ -257,7 +263,7 @@ impl Player {
             ))
         })
         .await??;
-        let files = pick_version(files).context("no file of this film is present")?;
+        let files = pick_version(files, file_id).context("no file of this film is present")?;
         let probe = self.probe(&files[0]).await;
         let route = route::choose(
             probe.as_ref(),
@@ -422,10 +428,13 @@ impl Player {
     }
 }
 
-/// The best version's files: the library lists the best first; a stack's
-/// parts (same edition, part > 0) play in order as one film.
-fn pick_version(files: Vec<MovieFile>) -> Option<Vec<MovieFile>> {
-    let first = files.first()?.clone();
+/// The chosen version's files, else the best (the library lists the best
+/// first); a stack's parts (same edition, part > 0) play in order as one film.
+fn pick_version(files: Vec<MovieFile>, chosen: Option<i64>) -> Option<Vec<MovieFile>> {
+    let first = chosen
+        .and_then(|id| files.iter().find(|f| f.id == id))
+        .or(files.first())?
+        .clone();
     if first.part == 0 {
         return Some(vec![first]);
     }
@@ -527,23 +536,42 @@ mod tests {
 
     #[test]
     fn best_single_file_wins() {
-        let picked = pick_version(vec![file(1, 0, Some("4K")), file(2, 0, None)]).unwrap();
+        let picked = pick_version(vec![file(1, 0, Some("4K")), file(2, 0, None)], None).unwrap();
         assert_eq!(picked.iter().map(|f| f.id).collect::<Vec<_>>(), [1]);
     }
 
     #[test]
     fn stacks_play_their_parts_in_order() {
-        let picked = pick_version(vec![
-            file(2, 2, None),
-            file(1, 1, None),
-            file(9, 1, Some("Cut")),
-        ])
+        let picked = pick_version(
+            vec![file(2, 2, None), file(1, 1, None), file(9, 1, Some("Cut"))],
+            None,
+        )
         .unwrap();
         assert_eq!(picked.iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2]);
     }
 
     #[test]
     fn nothing_present_plays_nothing() {
-        assert!(pick_version(vec![]).is_none());
+        assert!(pick_version(vec![], None).is_none());
+    }
+
+    #[test]
+    fn a_chosen_version_wins() {
+        let picked = pick_version(vec![file(1, 0, Some("4K")), file(2, 0, None)], Some(2)).unwrap();
+        assert_eq!(picked.iter().map(|f| f.id).collect::<Vec<_>>(), [2]);
+        let picked = pick_version(
+            vec![
+                file(1, 0, None),
+                file(9, 2, Some("Cut")),
+                file(8, 1, Some("Cut")),
+            ],
+            Some(9),
+        )
+        .unwrap();
+        assert_eq!(
+            picked.iter().map(|f| f.id).collect::<Vec<_>>(),
+            [8, 9],
+            "the whole stack, in order"
+        );
     }
 }

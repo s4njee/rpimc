@@ -1,22 +1,51 @@
 //! Artwork scaled to the size the UI draws it, cached on disk.
 //!
 //! Small images keep decoding and memory cheap on a 4 GB Pi (plan.md 4.6).
+//! Cache names hash the source's path, size and mtime, so a replaced image
+//! gets a new file and URLs can be cached.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result};
+use image::ImageFormat;
 use image::imageops::FilterType;
 
 /// Card posters fit the 1080p layout with room for a focus scale-up.
 pub const CARD_W: u32 = 240;
 pub const CARD_H: u32 = 360;
+/// The detail page's backdrop fills the 1080p layout.
+pub const HERO_W: u32 = 1920;
+pub const HERO_H: u32 = 1080;
+/// Logos are drawn at most this large over the hero.
+pub const LOGO_W: u32 = 900;
+pub const LOGO_H: u32 = 320;
 
-/// Path of `src` scaled and cropped to card size, creating it if needed. The
-/// cache name hashes the source path, size and mtime, so a replaced poster
-/// gets a new file and the URL can be cached forever.
-pub fn card(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+#[derive(Clone, Copy)]
+enum Kind {
+    Card,
+    Hero,
+    Logo,
+}
+
+impl Kind {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Card => "card",
+            Self::Hero => "hero",
+            Self::Logo => "logo",
+        }
+    }
+    fn ext(self) -> &'static str {
+        match self {
+            Self::Logo => "png",
+            _ => "jpg",
+        }
+    }
+}
+
+fn name(kind: Kind, src: &Path) -> Result<String> {
     let meta = std::fs::metadata(src).with_context(|| format!("reading {}", src.display()))?;
     let mtime = meta
         .modified()
@@ -25,17 +54,62 @@ pub fn card(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
         .map_or(0, |d| d.as_secs());
     let mut hasher = DefaultHasher::new();
     (src, meta.len(), mtime).hash(&mut hasher);
-    let out = cache_dir.join(format!("card-{:016x}.jpg", hasher.finish()));
+    Ok(format!(
+        "{}-{:016x}.{}",
+        kind.prefix(),
+        hasher.finish(),
+        kind.ext()
+    ))
+}
+
+/// Cache file names every derivative of `src` would have (for sweeping).
+pub fn derived_names(src: &Path) -> Vec<String> {
+    [Kind::Card, Kind::Hero, Kind::Logo]
+        .into_iter()
+        .filter_map(|k| name(k, src).ok())
+        .collect()
+}
+
+fn derive(kind: Kind, src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    let out = cache_dir.join(name(kind, src)?);
     if out.is_file() {
         return Ok(out);
     }
     std::fs::create_dir_all(cache_dir)?;
     let img = image::open(src).with_context(|| format!("decoding {}", src.display()))?;
-    let card = img.resize_to_fill(CARD_W, CARD_H, FilterType::Triangle);
     // Write then rename, so a concurrent request never serves half a file.
     let tmp = out.with_extension("tmp");
-    card.to_rgb8()
-        .save_with_format(&tmp, image::ImageFormat::Jpeg)?;
+    match kind {
+        Kind::Card => img
+            .resize_to_fill(CARD_W, CARD_H, FilterType::Triangle)
+            .to_rgb8()
+            .save_with_format(&tmp, ImageFormat::Jpeg)?,
+        Kind::Hero => img
+            .resize_to_fill(HERO_W, HERO_H, FilterType::Triangle)
+            .to_rgb8()
+            .save_with_format(&tmp, ImageFormat::Jpeg)?,
+        // Keep transparency; never enlarge.
+        Kind::Logo => {
+            let fitted = if img.width() > LOGO_W || img.height() > LOGO_H {
+                img.resize(LOGO_W, LOGO_H, FilterType::Triangle)
+            } else {
+                img
+            };
+            fitted.to_rgba8().save_with_format(&tmp, ImageFormat::Png)?
+        }
+    }
     std::fs::rename(&tmp, &out)?;
     Ok(out)
+}
+
+pub fn card(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    derive(Kind::Card, src, cache_dir)
+}
+
+pub fn hero(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    derive(Kind::Hero, src, cache_dir)
+}
+
+pub fn logo(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    derive(Kind::Logo, src, cache_dir)
 }

@@ -1,6 +1,7 @@
 import { Show, createSignal, onCleanup, onMount } from 'solid-js';
 import { api } from './api/client';
 import { runBench } from './bench';
+import { MovieDetailPage } from './movies/MovieDetailPage';
 import { MoviesPage } from './movies/MoviesPage';
 import type { Direction } from './nav/nav';
 import { activate, back, nav, toast, toastText, trap } from './ui';
@@ -18,7 +19,16 @@ export function App() {
   const [host, setHost] = createSignal('');
   const [clock, setClock] = createSignal('');
   const [hud, setHud] = createSignal<string | null>(null);
+  /** The film whose page is open, over the (still mounted) grid. */
+  const [openId, setOpenId] = createSignal<number | null>(null);
+  let movies: { focusCard: (id: number) => void } | undefined;
   let benching = false;
+
+  function closeDetail() {
+    const id = openId();
+    setOpenId(null);
+    if (id !== null) movies?.focusCard(id);
+  }
 
   function cycleTheme() {
     const root = document.documentElement;
@@ -69,6 +79,10 @@ export function App() {
   }
 
   function onKey(e: KeyboardEvent) {
+    // A text field keeps the keys typing needs; Up/Down still move on,
+    // Enter activates (searches) and Esc leaves.
+    const typing = e.target instanceof HTMLInputElement;
+    if (typing && !['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(e.key)) return;
     if (e.key === 'Escape' || e.key === 'Backspace') {
       if (benching) benching = false;
       else back();
@@ -128,9 +142,13 @@ export function App() {
           <RailItem icon="✦" label="Anime" />
           <RailItem icon="⚙" label="Settings" />
         </nav>
-        <MoviesPage host={host()} />
+        <MoviesPage host={host()} hidden={openId() !== null} onOpen={setOpenId} ref={(h) => (movies = h)} />
         <div class="clock">{clock()}</div>
       </div>
+
+      <Show when={openId()} keyed>
+        {(id) => <MovieDetailPage id={id} onClose={closeDetail} onMoved={(to) => setOpenId(to)} />}
+      </Show>
 
       <footer class="hints">
         <span><kbd>A</kbd> Play</span>

@@ -2,16 +2,18 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-j
 import { api, subscribe } from '../api/client';
 import type { MovieCard } from '../api/generated/MovieCard';
 import type { PlayerStatus } from '../api/generated/PlayerStatus';
-import { nav, onBack, onFocus, setTrap, toast } from '../ui';
+import { nav, onBack, onFocus, toast } from '../ui';
 import { type GridHandle, MovieGrid } from './MovieGrid';
 import { FILTER_LABELS, type Filter, SORT_LABELS, type Sort, clock, fakeMovies, view } from './model';
 
 const SORTS: Sort[] = ['title', 'year', 'added'];
-const FILTERS: Filter[] = ['all', 'unwatched', '4k', 'hdr'];
-/** Resume points nearer the start than this are not offered (matches the player). */
-const MIN_RESUME_S = 30;
+const FILTERS: Filter[] = ['all', 'unwatched', '4k', 'hdr', 'unmatched'];
 
-export function MoviesPage(props: { host: string }) {
+/**
+ * The Movies grid. It stays mounted (hidden) while a film's page is open,
+ * so Back returns to the same card and scroll position.
+ */
+export function MoviesPage(props: { host: string; hidden: boolean; onOpen: (id: number) => void; ref: (h: { focusCard: (id: number) => void }) => void }) {
   const params = new URLSearchParams(location.search);
   const fake = Number(params.get('fake') || 0);
   const [movies, setMovies] = createSignal<MovieCard[]>(fake ? fakeMovies(fake) : []);
@@ -19,8 +21,8 @@ export function MoviesPage(props: { host: string }) {
   const [sort, setSort] = createSignal<Sort>('title');
   const [filter, setFilter] = createSignal<Filter>('all');
   const [scanning, setScanning] = createSignal<string | null>(null);
+  const [matching, setMatching] = createSignal(0);
   const [player, setPlayer] = createSignal<PlayerStatus | null>(null);
-  const [resume, setResume] = createSignal<MovieCard | null>(null);
   const [focusId, setFocusId] = createSignal<number | null>(null);
   let grid: GridHandle | undefined;
 
@@ -36,45 +38,14 @@ export function MoviesPage(props: { host: string }) {
     }
   }
 
-  // Coalesce bursts (a probe pass sends one event per batch).
+  // Coalesce bursts (the scraper and probe passes send one event per film).
   let refreshTimer = 0;
   const refreshSoon = () => {
     clearTimeout(refreshTimer);
     refreshTimer = window.setTimeout(refresh, 400);
   };
 
-  async function play(movie: MovieCard, fromStart: boolean) {
-    setResume(null);
-    setTrap(null);
-    try {
-      await api.play(movie.id, fromStart);
-    } catch (e) {
-      toast(`Can't play ${movie.title}: ${(e as Error).message}`, 6000);
-    }
-  }
-
-  function activateCard(id: number) {
-    const movie = movies().find((m) => m.id === id);
-    if (!movie || movie.id < 0) return;
-    if (!movie.watched && movie.position_s >= MIN_RESUME_S) {
-      setResume(movie);
-      setTrap('dialog');
-      nav.focus(document.querySelector<HTMLElement>('[data-region="dialog"] [data-focusable]'));
-    } else {
-      void play(movie, true);
-    }
-  }
-
-  function closeResume(): boolean {
-    const movie = resume();
-    if (!movie) return false;
-    setResume(null);
-    setTrap(null);
-    nav.focus(grid?.element(movie.id));
-    return true;
-  }
-
-  // Keep the filter/sort change on the same film when it is still listed.
+  // Keep a filter or sort change on the same film when it is still listed.
   function restoreFocus() {
     queueMicrotask(() => {
       const id = focusId();
@@ -84,6 +55,12 @@ export function MoviesPage(props: { host: string }) {
   }
 
   onMount(() => {
+    props.ref({
+      focusCard(id) {
+        // The film may have merged or been filtered out: fall back to any card.
+        queueMicrotask(() => nav.focus(grid?.element(id) ?? document.querySelector<HTMLElement>('[data-region="grid"] .card')));
+      },
+    });
     void refresh();
     const unsubscribe = subscribe(
       (event) => {
@@ -96,6 +73,12 @@ export function MoviesPage(props: { host: string }) {
             break;
           case 'library':
             refreshSoon();
+            break;
+          case 'matching':
+            if (event.provider === 'tmdb') setMatching(event.pending);
+            break;
+          case 'provider_problem':
+            toast(`${event.message}. Check ~/.config/rpimc/secrets.toml.`, 10000);
             break;
           case 'player':
             setPlayer(event.status.state === 'idle' ? null : event.status);
@@ -110,7 +93,7 @@ export function MoviesPage(props: { host: string }) {
       setFocusId(Number(el.dataset.id));
       grid?.focused(el);
     });
-    const stopBack = onBack(() => closeResume() || (player() !== null && (void api.stop(), true)));
+    const stopBack = onBack(() => player() !== null && (void api.stop(), true));
     onCleanup(() => {
       unsubscribe();
       stopFocus();
@@ -118,18 +101,20 @@ export function MoviesPage(props: { host: string }) {
     });
   });
 
-  const count = () => {
+  const status = () => {
+    if (scanning()) return scanning();
     const n = shown().length;
-    return `${n} ${n === 1 ? 'film' : 'films'}`;
+    const films = `${n} ${n === 1 ? 'film' : 'films'}`;
+    return matching() > 0 ? `${films} · matching ${matching()}…` : films;
   };
 
   return (
-    <main class="page">
+    <main class="page" style={{ display: props.hidden ? 'none' : undefined }}>
       <header class="page-head">
         <div>
           <h1>Movies</h1>
           <div class="sub">
-            {scanning() ?? count()} · {props.host}
+            {status()} · {props.host}
           </div>
         </div>
       </header>
@@ -167,10 +152,7 @@ export function MoviesPage(props: { host: string }) {
         fallback={
           <Show when={loaded()}>
             <div class="empty">
-              <Show
-                when={movies().length === 0}
-                fallback={<p>No films match this filter.</p>}
-              >
+              <Show when={movies().length === 0} fallback={<p>No films match this filter.</p>}>
                 <h2>No films yet</h2>
                 <p>
                   Add a movies folder to <code>~/.config/rpimc/config.toml</code> as a
@@ -185,37 +167,22 @@ export function MoviesPage(props: { host: string }) {
           class="grid-host"
           on:activate={(e: Event) => {
             const card = (e.target as HTMLElement).closest<HTMLElement>('.card');
-            if (card) activateCard(Number(card.dataset.id));
+            const id = Number(card?.dataset.id);
+            if (id > 0) props.onOpen(id);
           }}
         >
           <MovieGrid movies={shown()} focusId={focusId()} ref={(h) => (grid = h)} />
         </div>
       </Show>
 
-      <Show when={resume()}>
-        {(movie) => (
-          <div class="dialog-backdrop">
-            <div class="dialog" data-region="dialog">
-              <h2>{movie().title}</h2>
-              <button class="button primary" data-focusable on:activate={() => void play(movie(), false)}>
-                Resume from {clock(movie().position_s)}
-              </button>
-              <button class="button" data-focusable on:activate={() => void play(movie(), true)}>
-                Start from the beginning
-              </button>
-            </div>
-          </div>
-        )}
-      </Show>
-
       <Show when={player()}>
-        {(status) => (
+        {(s) => (
           <div class="now-playing">
-            <div class="eyebrow">{status().state === 'starting' ? 'STARTING' : 'NOW PLAYING'}</div>
-            <div class="np-title">{status().title}</div>
+            <div class="eyebrow">{s().state === 'starting' ? 'STARTING' : 'NOW PLAYING'}</div>
+            <div class="np-title">{s().title}</div>
             <div class="np-time">
-              {clock(status().position_s)}
-              {status().duration_s ? ` / ${clock(status().duration_s!)}` : ''}
+              {clock(s().position_s)}
+              {s().duration_s ? ` / ${clock(s().duration_s!)}` : ''}
             </div>
           </div>
         )}

@@ -5,6 +5,7 @@
 
 mod art;
 mod db;
+mod meta;
 pub mod names;
 pub mod probe;
 mod scan;
@@ -16,6 +17,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+pub use meta::{
+    ArtKind, CastEntry, Job, MatchQuery, MissingArt, MovieDetail, MovieMetadata, Origin,
+    RatingEntry,
+};
 pub use probe::Probe;
 pub use scan::ScanStats;
 
@@ -71,6 +76,8 @@ pub struct MovieCard {
     #[ts(type = "number")]
     pub added_at: i64,
     pub has_poster: bool,
+    /// "pending", "matched", "unmatched" or "manual".
+    pub match_state: String,
     /// Best available version.
     pub height: Option<u32>,
     pub hdr: Option<String>,
@@ -102,20 +109,26 @@ pub struct PlayState {
 
 pub struct Library {
     db: Db,
+    /// Scaled copies; safe to delete.
     art_cache: PathBuf,
+    /// Downloaded originals; kept with the database.
+    art_store: PathBuf,
 }
 
 impl Library {
+    /// Opens the database; downloaded artwork is kept in `art/` beside it.
     pub fn open(db_path: &Path, art_cache: PathBuf) -> Result<Self> {
         Ok(Self {
             db: Db::open(db_path)?,
             art_cache,
+            art_store: db_path.parent().unwrap_or(Path::new(".")).join("art"),
         })
     }
 
     pub fn open_in_memory(art_cache: PathBuf) -> Result<Self> {
         Ok(Self {
             db: Db::open_in_memory()?,
+            art_store: art_cache.join("store"),
             art_cache,
         })
     }
@@ -174,9 +187,18 @@ impl Library {
 
     /// Movies with at least one file present, best version first per card.
     pub fn movies(&self) -> Result<Vec<MovieCard>> {
+        self.cards("1", &[])
+    }
+
+    pub fn movie_card(&self, movie_id: i64) -> Result<Option<MovieCard>> {
+        Ok(self.cards("m.id = ?1", &[&movie_id])?.pop())
+    }
+
+    fn cards(&self, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<MovieCard>> {
         let conn = self.db.lock();
-        let mut stmt = conn.prepare(
-            "SELECT m.id, m.title, m.sort_title, m.year, m.added_at, m.poster IS NOT NULL,
+        let mut stmt = conn.prepare(&format!(
+            "SELECT m.id, m.title, m.sort_title, m.year, m.added_at,
+                    COALESCE(m.poster, m.provider_poster) IS NOT NULL, m.match_state,
                     (SELECT f.height FROM file f WHERE f.movie_id = m.id AND f.missing = 0
                        ORDER BY f.height DESC NULLS LAST LIMIT 1),
                     (SELECT f.hdr FROM file f WHERE f.movie_id = m.id AND f.missing = 0
@@ -187,10 +209,10 @@ impl Library {
                       (SELECT SUM(f.duration_s) FROM file f WHERE f.movie_id = m.id AND f.missing = 0 AND f.part > 0)),
                     COALESCE(p.position_s, 0), COALESCE(p.watched, 0)
              FROM movie m LEFT JOIN playstate p ON p.movie_id = m.id
-             WHERE EXISTS (SELECT 1 FROM file f WHERE f.movie_id = m.id AND f.missing = 0)
-             ORDER BY m.sort_title, m.year",
-        )?;
-        let rows = stmt.query_map([], |r| {
+             WHERE EXISTS (SELECT 1 FROM file f WHERE f.movie_id = m.id AND f.missing = 0) AND {filter}
+             ORDER BY m.sort_title, m.year"
+        ))?;
+        let rows = stmt.query_map(args, |r| {
             Ok(MovieCard {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -198,11 +220,12 @@ impl Library {
                 year: r.get(3)?,
                 added_at: r.get(4)?,
                 has_poster: r.get(5)?,
-                height: r.get(6)?,
-                hdr: r.get(7)?,
-                duration_s: r.get(8)?,
-                position_s: r.get(9)?,
-                watched: r.get(10)?,
+                match_state: r.get(6)?,
+                height: r.get(7)?,
+                hdr: r.get(8)?,
+                duration_s: r.get(9)?,
+                position_s: r.get(10)?,
+                watched: r.get(11)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -329,20 +352,83 @@ impl Library {
         Ok(())
     }
 
-    /// The movie's poster scaled to card size, cached on disk.
+    /// The movie's poster scaled to card size, cached on disk. A local
+    /// poster beside the files wins over a downloaded one.
     pub fn card_poster(&self, movie_id: i64) -> Result<Option<PathBuf>> {
-        let poster: Option<String> = self
+        self.derived(movie_id, "COALESCE(poster, provider_poster)", art::card)
+    }
+
+    /// The backdrop at hero size (1920×1080), local fanart first.
+    pub fn hero(&self, movie_id: i64) -> Result<Option<PathBuf>> {
+        self.derived(movie_id, "COALESCE(fanart, provider_backdrop)", art::hero)
+    }
+
+    /// The clear logo, scaled down and kept transparent.
+    pub fn logo(&self, movie_id: i64) -> Result<Option<PathBuf>> {
+        self.derived(movie_id, "logo", art::logo)
+    }
+
+    fn derived(
+        &self,
+        movie_id: i64,
+        column: &str,
+        make: fn(&Path, &Path) -> Result<PathBuf>,
+    ) -> Result<Option<PathBuf>> {
+        let src: Option<String> = self
             .db
             .lock()
-            .query_row("SELECT poster FROM movie WHERE id = ?1", [movie_id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                &format!("SELECT {column} FROM movie WHERE id = ?1"),
+                [movie_id],
+                |r| r.get(0),
+            )
             .optional()?
             .flatten();
-        match poster {
-            Some(src) => art::card(Path::new(&src), &self.art_cache).map(Some),
+        match src {
+            Some(src) => make(Path::new(&src), &self.art_cache).map(Some),
             None => Ok(None),
         }
+    }
+
+    /// Deletes cached derivatives and downloaded originals no film uses.
+    /// Returns (files removed, bytes left in the cache and store).
+    pub fn sweep_art(&self) -> Result<(usize, u64)> {
+        let sources: Vec<String> = {
+            let conn = self.db.lock();
+            let mut stmt = conn.prepare(
+                "SELECT poster FROM movie UNION SELECT fanart FROM movie UNION SELECT provider_poster FROM movie
+                 UNION SELECT provider_backdrop FROM movie UNION SELECT logo FROM movie",
+            )?;
+            stmt.query_map([], |r| r.get::<_, Option<String>>(0))?
+                .filter_map(|r| r.ok().flatten())
+                .collect()
+        };
+        let mut keep: std::collections::HashSet<PathBuf> =
+            sources.iter().map(PathBuf::from).collect();
+        for src in &sources {
+            for name in art::derived_names(Path::new(src)) {
+                keep.insert(self.art_cache.join(name));
+            }
+        }
+        let mut removed = 0;
+        let mut bytes = 0;
+        for dir in [&self.art_cache, &self.art_store.join("tmdb")] {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                if keep.contains(&path) {
+                    bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                } else if std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        Ok((removed, bytes))
     }
 }
 

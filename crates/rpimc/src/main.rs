@@ -1,5 +1,6 @@
 mod config;
 mod library_task;
+mod scrape_task;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -17,7 +18,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{broadcast, mpsc};
 use tracing::info;
 
-use crate::config::Config;
+use crate::config::{Config, Secrets};
 
 #[derive(Parser)]
 #[command(version, about = "Raspberry Pi media center")]
@@ -47,6 +48,14 @@ enum Cmd {
         #[arg(required = true, last = true)]
         command: Vec<String>,
     },
+    /// Record the TMDB searches the scraper's corpus test replays (needs a
+    /// TMDB key in secrets.toml). Run from the repository root.
+    RecordFixtures {
+        #[arg(long, default_value = "crates/scrape/tests/corpus.tsv")]
+        corpus: PathBuf,
+        #[arg(long, default_value = "crates/scrape/tests/fixtures/tmdb")]
+        dir: PathBuf,
+    },
 }
 
 struct Running {
@@ -65,6 +74,9 @@ async fn main() -> Result<()> {
         .init();
     let cli = Cli::parse();
     let config = Config::load(cli.config.as_deref())?;
+    if let Some(Cmd::RecordFixtures { corpus, dir }) = &cli.command {
+        return record_fixtures(corpus, dir).await;
+    }
     let running = start(&config, &cli.ui_query).await?;
 
     match cli.command.unwrap_or(Cmd::Serve) {
@@ -75,6 +87,7 @@ async fn main() -> Result<()> {
         } => {
             handoff_test(&running, Duration::from_secs(ready_timeout), &command).await?;
         }
+        Cmd::RecordFixtures { .. } => unreachable!("handled before start"),
     }
     running.display.shutdown().await?;
     Ok(())
@@ -106,6 +119,38 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
     );
 
     let events = broadcast::channel(256).0;
+    let secrets = Secrets::load()?;
+    let http: Arc<dyn rpimc_scrape::Http> = Arc::new(rpimc_scrape::Reqwest::new());
+    let tmdb = secrets.tmdb.as_deref().map(|key| {
+        Arc::new(rpimc_scrape::tmdb::Tmdb::new(
+            http.clone(),
+            key,
+            &config.scrape.language,
+            &config.scrape.region,
+        ))
+    });
+    let omdb = secrets
+        .omdb
+        .as_deref()
+        .map(|key| rpimc_scrape::omdb::Omdb::new(http.clone(), key));
+    info!(
+        tmdb = tmdb.is_some(),
+        omdb = omdb.is_some(),
+        "metadata providers"
+    );
+    let scrape_wake = Arc::new(tokio::sync::Notify::new());
+    tokio::spawn(
+        scrape_task::Scraper {
+            library: library.clone(),
+            http,
+            tmdb: tmdb.clone(),
+            omdb,
+            events: events.clone(),
+            wake: scrape_wake.clone(),
+        }
+        .run(),
+    );
+
     let (rescan, rescan_rx) = mpsc::channel(1);
     tokio::spawn(library_task::run(library_task::Task {
         library: library.clone(),
@@ -115,6 +160,7 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
         every: Duration::from_secs(config.library.rescan_minutes.max(1) * 60),
         probe_jobs: config.library.probe_jobs.max(1),
         ffprobe: config.player.ffprobe.clone(),
+        scrape_wake: scrape_wake.clone(),
     }));
 
     let services = Services {
@@ -122,6 +168,8 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
         player,
         events,
         rescan,
+        tmdb,
+        scrape_wake,
     };
     let state = AppState::new(host, mode, services);
     let listener = TcpListener::bind(config.server.listen)
@@ -190,5 +238,65 @@ async fn handoff_test(
     if !status.success() {
         bail!("{} exited with {status}", command[0]);
     }
+    Ok(())
+}
+
+/// Searches TMDB for every corpus name the way the scraper would, writing
+/// each response as a fixture, then trims them to what scoring reads.
+async fn record_fixtures(corpus: &std::path::Path, dir: &std::path::Path) -> Result<()> {
+    use rpimc_library::names::{parse_movie_name, version_stem};
+
+    let key = Secrets::load()?
+        .tmdb
+        .context("no tmdb key in ~/.config/rpimc/secrets.toml")?;
+    let net: Arc<dyn rpimc_scrape::Http> = Arc::new(rpimc_scrape::Reqwest::new());
+    let recorder = Arc::new(rpimc_scrape::Record::new(net, dir));
+    // Same language as the corpus test replays with.
+    let tmdb = rpimc_scrape::tmdb::Tmdb::new(recorder, &key, "en-US", "US");
+    let text =
+        std::fs::read_to_string(corpus).with_context(|| format!("reading {}", corpus.display()))?;
+    let mut searched = 0;
+    for line in text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+    {
+        let stem = line
+            .split('\t')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('?');
+        let parsed = parse_movie_name(&version_stem(stem).0);
+        let year = (parsed.year > 0).then_some(parsed.year);
+        let found = tmdb
+            .search_movie(&parsed.title, year)
+            .await
+            .map_err(|e| anyhow::anyhow!("{stem}: {e}"))?;
+        info!(stem, results = found.len(), "recorded");
+        searched += 1;
+    }
+    // Keep only the fields scoring reads: small fixtures, and no copies of
+    // TMDB's descriptive text in the repository.
+    const KEEP: &[&str] = &[
+        "id",
+        "title",
+        "original_title",
+        "release_date",
+        "popularity",
+        "poster_path",
+    ];
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        let mut fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        if let Some(results) = fixture["body"]["results"].as_array_mut() {
+            for r in results.iter_mut() {
+                if let Some(obj) = r.as_object_mut() {
+                    obj.retain(|k, _| KEEP.contains(&k.as_str()));
+                }
+            }
+            std::fs::write(&path, serde_json::to_string_pretty(&fixture)? + "\n")?;
+        }
+    }
+    println!("recorded {searched} searches into {}", dir.display());
     Ok(())
 }

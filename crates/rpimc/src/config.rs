@@ -16,6 +16,67 @@ pub struct Config {
     pub display: DisplayConfig,
     pub library: LibraryConfig,
     pub player: PlayerConfig,
+    pub scrape: ScrapeConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScrapeConfig {
+    /// Metadata language, e.g. "en-US" or "de-DE".
+    pub language: String,
+    /// Country whose age certification is shown, e.g. "US", "GB", "DE".
+    pub region: String,
+}
+
+impl Default for ScrapeConfig {
+    fn default() -> Self {
+        Self {
+            language: "en-US".into(),
+            region: "US".into(),
+        }
+    }
+}
+
+/// `~/.config/rpimc/secrets.toml` (mode 0600): provider keys, kept apart
+/// from config.toml so the config can be shared and backed up freely.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Secrets {
+    /// A TMDB v3 API key or v4 read access token.
+    pub tmdb: Option<String>,
+    pub omdb: Option<String>,
+}
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Secrets")
+            .field("tmdb", &self.tmdb.as_ref().map(|_| "<set>"))
+            .field("omdb", &self.omdb.as_ref().map(|_| "<set>"))
+            .finish()
+    }
+}
+
+impl Secrets {
+    /// Loads the secrets file beside the config, if there is one. Warns
+    /// when others can read it; never prints a key.
+    pub fn load() -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = xdg("XDG_CONFIG_HOME", ".config").join("rpimc/secrets.toml");
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return Ok(Self::default());
+        };
+        if meta.permissions().mode() & 0o077 != 0 {
+            tracing::warn!(path = %path.display(), "secrets file is readable by others: chmod 600 it");
+        }
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let secrets: Self =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        Ok(Self {
+            tmdb: secrets.tmdb.filter(|k| !k.trim().is_empty()),
+            omdb: secrets.omdb.filter(|k| !k.trim().is_empty()),
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,6 +203,12 @@ mod tests {
         );
         let hdr = config.player.hdr.unwrap();
         assert_eq!((hdr.connector.as_str(), hdr.max_bpc), ("HDMI-A-1", 12));
+    }
+
+    #[test]
+    fn secrets_never_print() {
+        let s: Secrets = toml::from_str("tmdb = \"abc123\"").unwrap();
+        assert!(!format!("{s:?}").contains("abc123"));
     }
 
     #[test]

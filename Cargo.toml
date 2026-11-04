@@ -25,6 +25,7 @@ ts-rs = "11"
 rpimc-display = { path = "crates/display" }
 rpimc-library = { path = "crates/library" }
 rpimc-player = { path = "crates/player" }
+rpimc-scrape = { path = "crates/scrape" }
 rpimc-server = { path = "crates/server" }
 
 [workspace.lints.rust]

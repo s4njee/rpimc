@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MovieCard } from '../api/generated/MovieCard';
-import { badges, clock, progress, view } from './model';
+import { badges, clock, progress, ratingLabel, runtime, versionLabel, view } from './model';
 
 const card = (over: Partial<MovieCard>): MovieCard => ({
   id: 1,
@@ -9,6 +9,7 @@ const card = (over: Partial<MovieCard>): MovieCard => ({
   year: 2000,
   added_at: 0,
   has_poster: false,
+  match_state: 'matched',
   height: 1080,
   hdr: null,
   duration_s: 6000,
@@ -35,6 +36,7 @@ describe('view', () => {
     expect(ids(view(movies, 'unwatched', 'title'))).toEqual([3, 1]);
     expect(ids(view(movies, '4k', 'title'))).toEqual([1]);
     expect(ids(view(movies, 'hdr', 'title'))).toEqual([1]);
+    expect(ids(view(movies, 'unmatched', 'title'))).toEqual([]);
   });
 
   it('does not reorder the input', () => {
@@ -59,5 +61,23 @@ describe('cards', () => {
   it('formats clock times', () => {
     expect(clock(3733)).toBe('1:02:13');
     expect(clock(75)).toBe('1:15');
+  });
+});
+
+describe('detail helpers', () => {
+  it('formats runtimes', () => {
+    expect(runtime(170)).toBe('2h 50m');
+    expect(runtime(120)).toBe('2h');
+    expect(runtime(45)).toBe('45m');
+  });
+
+  it('labels ratings and versions', () => {
+    expect(ratingLabel('imdb', 8.3)).toBe('IMDb 8.3');
+    expect(ratingLabel('rotten_tomatoes', 88)).toBe('Rotten Tomatoes 88%');
+    const file = (height: number, hdr: string | null, edition: string | null) =>
+      ({ edition, part: 0, probe: { video: { height, hdr } } });
+    expect(versionLabel(file(2160, 'hdr10', 'Final Cut'))).toBe('4K HDR10 · Final Cut');
+    expect(versionLabel(file(1080, null, null))).toBe('1080p');
+    expect(versionLabel(file(2160, 'dv8', null))).toBe('4K Dolby Vision');
   });
 });

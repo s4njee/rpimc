@@ -1,0 +1,64 @@
+# File name stem → the film it is (title, year). A leading "?" marks a name
+# that may stay unmatched (the scorer cannot be sure from the name alone),
+# but it must never match a different film. Kept as the S2.3 spec.
+# stem	expected title	expected year
+Heat (1995)	Heat	1995
+Heat.1995.1080p.BluRay.x264-GROUP	Heat	1995
+The.Thing.1982.2160p.UHD.BluRay	The Thing	1982
+The Thing (2011)	The Thing	2011
+Dune.2021.2160p.WEB-DL.DDP5.1	Dune	2021
+Dune (1984)	Dune	1984
+Dune Part Two (2024)	Dune: Part Two	2024
+Blade.Runner.2049.2017.2160p	Blade Runner 2049	2017
+Blade Runner (1982)	Blade Runner	1982
+Oldboy (2003)	Oldboy	2003
+Oldboy (2013)	Oldboy	2013
+Solaris (1972)	Solaris	1972
+Solaris (2002)	Solaris	2002
+Godzilla (1954)	Godzilla	1954
+Godzilla (2014)	Godzilla	2014
+Ghostbusters (1984)	Ghostbusters	1984
+Ghostbusters (2016)	Ghostbusters	2016
+Suspiria (1977)	Suspiria	1977
+Suspiria (2018)	Suspiria	2018
+Amelie (2001)	Amélie	2001
+Spirited Away (2001)	Spirited Away	2001
+?Sen to Chihiro no Kamikakushi (2001)	Spirited Away	2001
+Parasite (2019)	Parasite	2019
+Ran (1985)	Ran	1985
+Seven.Samurai.1954.Criterion	Seven Samurai	1954
+Akira (1988)	Akira	1988
+Crouching Tiger, Hidden Dragon (2000)	Crouching Tiger, Hidden Dragon	2000
+Let the Right One In (2008)	Let the Right One In	2008
+Let Me In (2010)	Let Me In	2010
+The Departed (2006)	The Departed	2006
+Infernal Affairs (2002)	Infernal Affairs	2002
+Point Break (1991)	Point Break	1991
+Point Break (2015)	Point Break	2015
+Halloween (1978)	Halloween	1978
+Halloween (2018)	Halloween	2018
+Total Recall (1990)	Total Recall	1990
+Total Recall (2012)	Total Recall	2012
+RoboCop (1987)	RoboCop	1987
+True Grit (2010)	True Grit	2010
+Scarface (1983)	Scarface	1983
+The Fly (1986)	The Fly	1986
+1917 (2019)	1917	2019
+?2001.A.Space.Odyssey	2001: A Space Odyssey	1968
+Schindlers.List.1993.1080p	Schindler's List	1993
+Leon The Professional (1994)	Léon: The Professional	1994
+WALL-E (2008)	WALL·E	2008
+Mission Impossible - Fallout (2018)	Mission: Impossible - Fallout	2018
+?Star.Wars.Episode.IV.A.New.Hope.1977	Star Wars	1977
+The Lord of the Rings The Fellowship of the Ring (2001)	The Lord of the Rings: The Fellowship of the Ring	2001
+Alien (1979)	Alien	1979
+Aliens (1986)	Aliens	1986
+The Matrix (1999)	The Matrix	1999
+Arrival (2016)	Arrival	2016
+Heat	Heat	1995
+Inception (2010)	Inception	2010
+Gladiator.2000.EXTENDED.REMASTERED.1080p	Gladiator	2000
+Alien.Romulus.2024.2160p	Alien: Romulus	2024
+The Batman (2022)	The Batman	2022
+Batman (1989)	Batman	1989
+Oppenheimer.2023.IMAX.2160p.HDR	Oppenheimer	2023

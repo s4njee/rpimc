@@ -16,8 +16,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use rpimc_library::Library;
 use rpimc_player::{Player, PlayerStatus};
+use rpimc_scrape::tmdb::Tmdb;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tower_http::services::{ServeDir, ServeFile};
 use ts_rs::TS;
 
@@ -36,6 +37,8 @@ pub struct AppState {
     player_status: watch::Receiver<PlayerStatus>,
     events: broadcast::Sender<Event>,
     rescan: mpsc::Sender<()>,
+    tmdb: Option<Arc<Tmdb>>,
+    scrape_wake: Arc<Notify>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -74,6 +77,10 @@ pub struct Services {
     pub events: broadcast::Sender<Event>,
     /// Asks the library task for a rescan.
     pub rescan: mpsc::Sender<()>,
+    /// For manual-match searches; None without a TMDB key.
+    pub tmdb: Option<Arc<Tmdb>>,
+    /// Tells the scraper a film was queued.
+    pub scrape_wake: Arc<Notify>,
 }
 
 impl AppState {
@@ -83,6 +90,8 @@ impl AppState {
             player,
             events,
             rescan,
+            tmdb,
+            scrape_wake,
         } = services;
         let player_status = events::forward_player(&player, events.clone());
         Arc::new(Self {
@@ -95,6 +104,8 @@ impl AppState {
             player_status,
             events,
             rescan,
+            tmdb,
+            scrape_wake,
         })
     }
 

@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use rpimc_library::MovieCard;
+use rpimc_library::{MovieCard, MovieDetail};
 use rpimc_player::Route;
+use rpimc_scrape::tmdb::Tmdb;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -18,7 +19,13 @@ use crate::{AppState, Event};
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/movies", get(movies))
+        .route("/api/movies/{id}", get(detail))
         .route("/api/movies/{id}/poster", get(poster))
+        .route("/api/movies/{id}/backdrop", get(backdrop))
+        .route("/api/movies/{id}/logo", get(logo))
+        .route("/api/movies/{id}/candidates", get(candidates))
+        .route("/api/movies/{id}/match", post(set_match))
+        .route("/api/movies/{id}/refresh", post(refresh))
         .route("/api/movies/{id}/play", post(play))
         .route("/api/movies/{id}/watched", post(watched))
         .route("/api/player/stop", post(stop))
@@ -53,24 +60,159 @@ async fn movies(State(state): State<Arc<AppState>>) -> Result<Json<Vec<MovieCard
     ))
 }
 
-async fn poster(
+async fn detail(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
+) -> Result<Json<MovieDetail>, ApiError> {
+    let lib = state.library.clone();
+    tokio::task::spawn_blocking(move || lib.movie_detail(id))
+        .await??
+        .map(Json)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such film".into()))
+}
+
+/// Serves a scaled image made by `make`. Its file name changes whenever
+/// the source does, but the URL does not, so caching stays short.
+async fn image(
+    state: &AppState,
+    id: i64,
+    make: fn(&rpimc_library::Library, i64) -> anyhow::Result<Option<std::path::PathBuf>>,
+    content_type: &'static str,
 ) -> Result<Response, ApiError> {
     let lib = state.library.clone();
-    let Some(path) = tokio::task::spawn_blocking(move || lib.card_poster(id)).await?? else {
-        return Err(ApiError(StatusCode::NOT_FOUND, "no poster".into()));
+    let Some(path) = tokio::task::spawn_blocking(move || make(&lib, id)).await?? else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no image".into()));
     };
     let bytes = tokio::fs::read(&path).await.map_err(anyhow::Error::from)?;
     Ok((
         [
-            (header::CONTENT_TYPE, "image/jpeg"),
-            // Short: a replaced poster file shows up within minutes.
+            (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "max-age=300"),
         ],
         Body::from(bytes),
     )
         .into_response())
+}
+
+async fn poster(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    image(&state, id, |l, id| l.card_poster(id), "image/jpeg").await
+}
+
+async fn backdrop(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    image(&state, id, |l, id| l.hero(id), "image/jpeg").await
+}
+
+async fn logo(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    image(&state, id, |l, id| l.logo(id), "image/png").await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CandidateQuery {
+    /// Search text; defaults to the film's current title.
+    q: Option<String>,
+    year: Option<u16>,
+}
+
+/// A TMDB film to choose from when fixing a match.
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct MatchCandidate {
+    #[ts(type = "number")]
+    pub tmdb_id: u64,
+    pub title: String,
+    pub original_title: String,
+    pub year: Option<u16>,
+    /// A small poster from TMDB's image server, if it has one.
+    pub poster_url: Option<String>,
+}
+
+async fn candidates(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Query(query): Query<CandidateQuery>,
+) -> Result<Json<Vec<MatchCandidate>>, ApiError> {
+    let Some(tmdb) = state.tmdb.clone() else {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no TMDB key in secrets.toml".into(),
+        ));
+    };
+    let lib = state.library.clone();
+    let film = tokio::task::spawn_blocking(move || lib.match_query(id)).await??;
+    let (title, year) = match query.q.filter(|q| !q.trim().is_empty()) {
+        Some(q) => (q, query.year),
+        None => (film.title, query.year.or(film.year)),
+    };
+    let found = tmdb
+        .search_movie(&title, year)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(
+        found
+            .into_iter()
+            .take(20)
+            .map(|c| MatchCandidate {
+                tmdb_id: c.id,
+                title: c.title,
+                original_title: c.original_title,
+                year: c.year,
+                poster_url: c.poster_path.map(|p| Tmdb::image_url(&p, "w185")),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[ts(export)]
+pub struct MatchRequest {
+    #[ts(type = "number")]
+    pub tmdb_id: u64,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct MatchResponse {
+    /// The film's id afterwards: a match to a film already in the library
+    /// merges into it.
+    #[ts(type = "number")]
+    pub movie_id: i64,
+}
+
+async fn set_match(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<MatchRequest>,
+) -> Result<Json<MatchResponse>, ApiError> {
+    let lib = state.library.clone();
+    let movie_id =
+        tokio::task::spawn_blocking(move || lib.set_manual_match(id, req.tmdb_id)).await??;
+    state.scrape_wake.notify_one();
+    let _ = state.events.send(Event::Library);
+    Ok(Json(MatchResponse { movie_id }))
+}
+
+/// Fetches a film's details, artwork and ratings again.
+async fn refresh(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let lib = state.library.clone();
+    tokio::task::spawn_blocking(move || {
+        lib.enqueue(id, "tmdb")?;
+        lib.enqueue(id, "omdb")
+    })
+    .await??;
+    state.scrape_wake.notify_one();
+    Ok(StatusCode::ACCEPTED)
 }
 
 #[derive(Debug, Default, Deserialize, TS)]
@@ -79,6 +221,10 @@ pub struct PlayRequest {
     /// Ignore the resume point.
     #[serde(default)]
     pub from_start: bool,
+    /// A specific version; the best one when absent.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub file_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -100,7 +246,7 @@ async fn play(
     }
     let route = state
         .player
-        .play(id, req.from_start)
+        .play(id, req.from_start, req.file_id)
         .await
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
     Ok(Json(PlayResponse { route }))

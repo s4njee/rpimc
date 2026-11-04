@@ -58,6 +58,66 @@ const MIGRATIONS: &[&str] = &[
         last_played INTEGER
     );
     "#,
+    // 2: metadata from NFOs and providers, credits, ratings, scrape jobs
+    // (plan.md 3 and 4, M2).
+    r#"
+    ALTER TABLE movie ADD COLUMN tmdb_id INTEGER;
+    ALTER TABLE movie ADD COLUMN imdb_id TEXT;
+    ALTER TABLE movie ADD COLUMN original_title TEXT;
+    ALTER TABLE movie ADD COLUMN overview TEXT;
+    ALTER TABLE movie ADD COLUMN tagline TEXT;
+    ALTER TABLE movie ADD COLUMN runtime_min INTEGER;
+    ALTER TABLE movie ADD COLUMN release_date TEXT;
+    ALTER TABLE movie ADD COLUMN genres TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE movie ADD COLUMN certification TEXT;
+    ALTER TABLE movie ADD COLUMN collection TEXT;
+    ALTER TABLE movie ADD COLUMN directors TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE movie ADD COLUMN writers TEXT NOT NULL DEFAULT '[]';
+    -- Downloaded artwork (originals in the data dir). Local files stay in
+    -- poster/fanart and always win.
+    ALTER TABLE movie ADD COLUMN provider_poster TEXT;
+    ALTER TABLE movie ADD COLUMN provider_backdrop TEXT;
+    ALTER TABLE movie ADD COLUMN logo TEXT;
+    -- Fields the owner set (NFO or by hand): refreshes leave them alone.
+    ALTER TABLE movie ADD COLUMN locked TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE movie ADD COLUMN matched_at INTEGER;
+    CREATE UNIQUE INDEX movie_tmdb ON movie(tmdb_id) WHERE tmdb_id IS NOT NULL;
+
+    -- Group keys of films merged into another (same TMDB id), so a rescan
+    -- finds the merged film instead of recreating the old one.
+    CREATE TABLE movie_alias (
+        group_key TEXT PRIMARY KEY,
+        movie_id  INTEGER NOT NULL REFERENCES movie(id) ON DELETE CASCADE
+    );
+    CREATE TABLE credit (
+        movie_id  INTEGER NOT NULL REFERENCES movie(id) ON DELETE CASCADE,
+        ord       INTEGER NOT NULL,
+        name      TEXT NOT NULL,
+        character TEXT,
+        PRIMARY KEY (movie_id, ord)
+    );
+    CREATE TABLE rating (
+        movie_id   INTEGER NOT NULL REFERENCES movie(id) ON DELETE CASCADE,
+        source     TEXT NOT NULL,
+        value      REAL NOT NULL,
+        max        REAL NOT NULL,
+        votes      INTEGER,
+        fetched_at INTEGER NOT NULL,
+        PRIMARY KEY (movie_id, source)
+    );
+    -- 'tmdb' matches and fetches details and artwork; 'omdb' fetches ratings.
+    CREATE TABLE scrape_job (
+        id           INTEGER PRIMARY KEY,
+        movie_id     INTEGER NOT NULL REFERENCES movie(id) ON DELETE CASCADE,
+        provider     TEXT NOT NULL,
+        state        TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'done', 'failed')),
+        attempts     INTEGER NOT NULL DEFAULT 0,
+        next_attempt INTEGER NOT NULL DEFAULT 0,
+        last_error   TEXT,
+        UNIQUE (movie_id, provider)
+    );
+    INSERT INTO scrape_job (movie_id, provider) SELECT id, 'tmdb' FROM movie;
+    "#,
 ];
 
 pub(crate) struct Db(Mutex<Connection>);
