@@ -1,0 +1,350 @@
+//! The media library: sources, scanning, probing, play state.
+//!
+//! Every method blocks (SQLite, filesystem): async callers use
+//! `spawn_blocking`. Probing is the exception, being an ffprobe subprocess.
+
+mod art;
+mod db;
+pub mod names;
+pub mod probe;
+mod scan;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+pub use probe::Probe;
+pub use scan::ScanStats;
+
+use crate::db::Db;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum SourceKind {
+    Movies,
+    Shows,
+    Anime,
+}
+
+impl SourceKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Movies => "movies",
+            Self::Shows => "shows",
+            Self::Anime => "anime",
+        }
+    }
+}
+
+/// A `[[library.sources]]` entry in config.toml.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceConfig {
+    pub name: String,
+    pub path: PathBuf,
+    pub kind: SourceKind,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[ts(export)]
+pub struct Source {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    pub kind: SourceKind,
+}
+
+/// One card in the Movies grid.
+#[derive(Clone, Debug, Serialize, TS)]
+#[ts(export)]
+pub struct MovieCard {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub title: String,
+    pub sort_title: String,
+    pub year: Option<u16>,
+    #[ts(type = "number")]
+    pub added_at: i64,
+    pub has_poster: bool,
+    /// Best available version.
+    pub height: Option<u32>,
+    pub hdr: Option<String>,
+    pub duration_s: Option<f64>,
+    pub position_s: f64,
+    pub watched: bool,
+}
+
+/// A playable file of a movie.
+#[derive(Clone, Debug, Serialize, TS)]
+#[ts(export)]
+pub struct MovieFile {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub path: String,
+    pub edition: Option<String>,
+    pub part: u32,
+    pub probe: Option<Probe>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, TS)]
+#[ts(export)]
+pub struct PlayState {
+    pub position_s: f64,
+    pub duration_s: Option<f64>,
+    pub watched: bool,
+    pub play_count: u32,
+}
+
+pub struct Library {
+    db: Db,
+    art_cache: PathBuf,
+}
+
+impl Library {
+    pub fn open(db_path: &Path, art_cache: PathBuf) -> Result<Self> {
+        Ok(Self {
+            db: Db::open(db_path)?,
+            art_cache,
+        })
+    }
+
+    pub fn open_in_memory(art_cache: PathBuf) -> Result<Self> {
+        Ok(Self {
+            db: Db::open_in_memory()?,
+            art_cache,
+        })
+    }
+
+    /// Makes the source table match the config: adds new paths and updates
+    /// names and kinds. Sources dropped from the config keep their rows
+    /// (and play state) until removed explicitly.
+    pub fn sync_sources(&self, sources: &[SourceConfig]) -> Result<Vec<Source>> {
+        let conn = self.db.lock();
+        for s in sources {
+            conn.execute(
+                "INSERT INTO source (path, kind, name) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(path) DO UPDATE SET kind = excluded.kind, name = excluded.name",
+                params![s.path.to_string_lossy(), s.kind.as_str(), s.name],
+            )?;
+        }
+        drop(conn);
+        Ok(self
+            .sources()?
+            .into_iter()
+            .filter(|s| sources.iter().any(|c| c.path.to_string_lossy() == s.path))
+            .collect())
+    }
+
+    pub fn sources(&self) -> Result<Vec<Source>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare("SELECT id, name, path, kind FROM source ORDER BY name")?;
+        let rows = stmt.query_map([], |r| {
+            let kind: String = r.get(3)?;
+            Ok(Source {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                path: r.get(2)?,
+                kind: match kind.as_str() {
+                    "shows" => SourceKind::Shows,
+                    "anime" => SourceKind::Anime,
+                    _ => SourceKind::Movies,
+                },
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Scans one source. `progress` gets the running count of entries walked.
+    pub fn scan(&self, source: &Source, progress: impl FnMut(u32)) -> Result<ScanStats> {
+        if source.kind != SourceKind::Movies {
+            bail!("scanning {:?} sources arrives with M3", source.kind);
+        }
+        let mut conn = self.db.lock();
+        let tx = conn.transaction()?;
+        let mut stats = scan::scan_movies(&tx, source.id, Path::new(&source.path), progress)?;
+        tx.commit()?;
+        stats.source = source.name.clone();
+        Ok(stats)
+    }
+
+    /// Movies with at least one file present, best version first per card.
+    pub fn movies(&self) -> Result<Vec<MovieCard>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.title, m.sort_title, m.year, m.added_at, m.poster IS NOT NULL,
+                    (SELECT f.height FROM file f WHERE f.movie_id = m.id AND f.missing = 0
+                       ORDER BY f.height DESC NULLS LAST LIMIT 1),
+                    (SELECT f.hdr FROM file f WHERE f.movie_id = m.id AND f.missing = 0
+                       ORDER BY f.height DESC NULLS LAST, f.hdr IS NULL LIMIT 1),
+                    -- A single file's length, else the sum of a stack's parts.
+                    COALESCE(
+                      (SELECT MAX(f.duration_s) FROM file f WHERE f.movie_id = m.id AND f.missing = 0 AND f.part = 0),
+                      (SELECT SUM(f.duration_s) FROM file f WHERE f.movie_id = m.id AND f.missing = 0 AND f.part > 0)),
+                    COALESCE(p.position_s, 0), COALESCE(p.watched, 0)
+             FROM movie m LEFT JOIN playstate p ON p.movie_id = m.id
+             WHERE EXISTS (SELECT 1 FROM file f WHERE f.movie_id = m.id AND f.missing = 0)
+             ORDER BY m.sort_title, m.year",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(MovieCard {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                sort_title: r.get(2)?,
+                year: r.get(3)?,
+                added_at: r.get(4)?,
+                has_poster: r.get(5)?,
+                height: r.get(6)?,
+                hdr: r.get(7)?,
+                duration_s: r.get(8)?,
+                position_s: r.get(9)?,
+                watched: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The files of a movie, best version first (highest resolution, then
+    /// HDR), parts in order.
+    pub fn movie_files(&self, movie_id: i64) -> Result<Vec<MovieFile>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, path, edition, part, probe FROM file
+             WHERE movie_id = ?1 AND missing = 0
+             ORDER BY height DESC NULLS LAST, hdr IS NULL, edition IS NOT NULL, part",
+        )?;
+        let rows = stmt.query_map([movie_id], |r| {
+            let probe: Option<String> = r.get(4)?;
+            Ok(MovieFile {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                edition: r.get(2)?,
+                part: r.get(3)?,
+                probe: probe.and_then(|p| serde_json::from_str(&p).ok()),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn movie_title(&self, movie_id: i64) -> Result<String> {
+        let conn = self.db.lock();
+        conn.query_row("SELECT title FROM movie WHERE id = ?1", [movie_id], |r| {
+            r.get(0)
+        })
+        .context("no such movie")
+    }
+
+    /// Present files nobody has probed yet.
+    pub fn unprobed(&self, limit: u32) -> Result<Vec<(i64, PathBuf)>> {
+        let conn = self.db.lock();
+        let mut stmt =
+            conn.prepare("SELECT id, path FROM file WHERE probe IS NULL AND missing = 0 LIMIT ?1")?;
+        let rows = stmt.query_map([limit], |r| {
+            Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_probe(&self, file_id: i64, probe: &Probe) -> Result<()> {
+        let v = probe.video.as_ref();
+        self.db.lock().execute(
+            "UPDATE file SET probe = ?2, width = ?3, height = ?4, fps = ?5, hdr = ?6, duration_s = ?7 WHERE id = ?1",
+            params![
+                file_id,
+                serde_json::to_string(probe)?,
+                v.map(|v| v.width),
+                v.map(|v| v.height),
+                v.map(|v| v.fps()),
+                v.and_then(|v| v.hdr.clone()),
+                probe.duration_s,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks a file unprobeable so it is not retried every pass.
+    pub fn set_probe_failed(&self, file_id: i64) -> Result<()> {
+        self.db
+            .lock()
+            .execute("UPDATE file SET probe = '{}' WHERE id = ?1", [file_id])?;
+        Ok(())
+    }
+
+    pub fn playstate(&self, movie_id: i64) -> Result<PlayState> {
+        let conn = self.db.lock();
+        Ok(conn
+            .query_row(
+                "SELECT position_s, duration_s, watched, play_count FROM playstate WHERE movie_id = ?1",
+                [movie_id],
+                |r| {
+                    Ok(PlayState {
+                        position_s: r.get(0)?,
+                        duration_s: r.get(1)?,
+                        watched: r.get(2)?,
+                        play_count: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Saves a resume point during or after playback.
+    pub fn save_progress(
+        &self,
+        movie_id: i64,
+        position_s: f64,
+        duration_s: Option<f64>,
+    ) -> Result<()> {
+        self.db.lock().execute(
+            "INSERT INTO playstate (movie_id, position_s, duration_s, last_played) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(movie_id) DO UPDATE SET position_s = excluded.position_s,
+                 duration_s = COALESCE(excluded.duration_s, duration_s), last_played = excluded.last_played",
+            params![movie_id, position_s, duration_s, scan::now()],
+        )?;
+        Ok(())
+    }
+
+    /// Watched clears the resume point and counts a play; unwatched only
+    /// clears the flag.
+    pub fn set_watched(&self, movie_id: i64, watched: bool) -> Result<()> {
+        let conn = self.db.lock();
+        if watched {
+            conn.execute(
+                "INSERT INTO playstate (movie_id, position_s, watched, play_count, last_played) VALUES (?1, 0, 1, 1, ?2)
+                 ON CONFLICT(movie_id) DO UPDATE SET position_s = 0, watched = 1,
+                     play_count = play_count + 1, last_played = excluded.last_played",
+                params![movie_id, scan::now()],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE playstate SET watched = 0 WHERE movie_id = ?1",
+                [movie_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The movie's poster scaled to card size, cached on disk.
+    pub fn card_poster(&self, movie_id: i64) -> Result<Option<PathBuf>> {
+        let poster: Option<String> = self
+            .db
+            .lock()
+            .query_row("SELECT poster FROM movie WHERE id = ?1", [movie_id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        match poster {
+            Some(src) => art::card(Path::new(&src), &self.art_cache).map(Some),
+            None => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

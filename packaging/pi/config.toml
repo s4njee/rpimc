@@ -14,3 +14,19 @@ connector = "HDMI-A-1"
 # upscales it (spike: 56.5 fps vs 43 fps rendering at 4K).
 output_mode = "3840x2160@60"
 scale = 2
+
+[library]
+# Each folder is one kind. Shows and anime scanning arrive in M3.
+# [[library.sources]]
+# name = "Films"
+# path = "/mnt/media/Movies"
+# kind = "movies"
+
+# HDR goes through the handoff to Atrium's patched mpv (packaging/pi/mpv-build.sh).
+# Without this section HDR plays inside cage, not tone-mapped.
+# [player.hdr]
+# mpv = "/opt/mpv-dev/bin/mpv"
+# args = ["--vo=gpu", "--gpu-context=drm", "--hwdec=drm", "--gpu-hwdec-interop=drmprime-overlay",
+#         "--drm-drmprime-video-plane=primary", "--drm-draw-plane=overlay",
+#         "--drm-connector=HDMI-A-1", "--drm-mode={mode}", "--ao=pipewire"]
+# pre = [["sudo", "-n", "/home/sanjee/rpimc-spike/scripts/set-max-bpc.sh", "HDMI-A-1", "12"]]

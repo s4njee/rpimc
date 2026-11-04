@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use rpimc_display::{CageConfig, DisplayMode};
+use rpimc_library::SourceConfig;
+use rpimc_player::PlayerConfig;
 use serde::Deserialize;
 
 /// `~/.config/rpimc/config.toml`. Every key has a default, so the file is
@@ -12,6 +14,55 @@ use serde::Deserialize;
 pub struct Config {
     pub server: ServerConfig,
     pub display: DisplayConfig,
+    pub library: LibraryConfig,
+    pub player: PlayerConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LibraryConfig {
+    /// Default: ~/.local/share/rpimc/library.db
+    pub db: Option<PathBuf>,
+    /// Scaled artwork. Default: ~/.cache/rpimc/art
+    pub art_cache: Option<PathBuf>,
+    pub sources: Vec<SourceConfig>,
+    /// Rescan every source this often (inotify for local folders comes later).
+    pub rescan_minutes: u64,
+    /// ffprobe processes at once; two keep a Pi responsive while it scans.
+    pub probe_jobs: usize,
+}
+
+impl Default for LibraryConfig {
+    fn default() -> Self {
+        Self {
+            db: None,
+            art_cache: None,
+            sources: Vec::new(),
+            rescan_minutes: 30,
+            probe_jobs: 2,
+        }
+    }
+}
+
+impl LibraryConfig {
+    pub fn db_path(&self) -> PathBuf {
+        self.db
+            .clone()
+            .unwrap_or_else(|| xdg("XDG_DATA_HOME", ".local/share").join("rpimc/library.db"))
+    }
+
+    pub fn art_cache_dir(&self) -> PathBuf {
+        self.art_cache
+            .clone()
+            .unwrap_or_else(|| xdg("XDG_CACHE_HOME", ".cache").join("rpimc/art"))
+    }
+}
+
+fn xdg(var: &str, home_relative: &str) -> PathBuf {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(home_relative)))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,10 +106,7 @@ impl Config {
 }
 
 fn default_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("rpimc/config.toml"))
+    Some(xdg("XDG_CONFIG_HOME", ".config").join("rpimc/config.toml"))
 }
 
 #[cfg(test)]
@@ -75,12 +123,25 @@ mod tests {
             mode = "cage"
             [display.cage]
             output_mode = "3840x2160@60"
+            [[library.sources]]
+            name = "Films"
+            path = "/mnt/films"
+            kind = "movies"
+            [player.hdr]
+            mpv = "/opt/mpv-dev/bin/mpv"
+            args = ["--drm-mode={mode}"]
+            pre = [["sudo", "-n", "set-max-bpc.sh"]]
             "#,
         )
         .unwrap();
         assert_eq!(config.display.mode, DisplayMode::Cage);
         assert_eq!(config.display.cage.scale, 2);
         assert_eq!(config.server.listen.port(), 8787);
+        assert_eq!(
+            config.library.sources[0].kind,
+            rpimc_library::SourceKind::Movies
+        );
+        assert_eq!(config.player.hdr.unwrap().pre[0][0], "sudo");
     }
 
     #[test]

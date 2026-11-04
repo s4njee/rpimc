@@ -1,0 +1,160 @@
+use std::path::PathBuf;
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use rpimc_display::{CageConfig, DisplayMode, Supervisor};
+use rpimc_library::{SourceConfig, SourceKind};
+use rpimc_player::PlayerConfig;
+use tokio::sync::{broadcast, mpsc};
+use tower::ServiceExt;
+
+use super::*;
+
+struct TestApp {
+    state: Arc<AppState>,
+    router: Router,
+    dir: PathBuf,
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn app(name: &str) -> TestApp {
+    let dir = std::env::temp_dir().join(format!("rpimc-server-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("web")).unwrap();
+    std::fs::write(
+        dir.join("web/index.html"),
+        "<!doctype html><title>rpimc</title>",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("movies/Heat (1995)")).unwrap();
+    std::fs::write(dir.join("movies/Heat (1995)/Heat (1995).mkv"), b"h").unwrap();
+
+    let library = Arc::new(Library::open_in_memory(dir.join("art")).unwrap());
+    let sources = library
+        .sync_sources(&[SourceConfig {
+            name: "Films".into(),
+            path: dir.join("movies"),
+            kind: SourceKind::Movies,
+        }])
+        .unwrap();
+    library.scan(&sources[0], |_| {}).unwrap();
+    let display = Supervisor::spawn(DisplayMode::None, CageConfig::default(), String::new());
+    let player = Player::new(PlayerConfig::default(), display, false, library.clone());
+    let services = Services {
+        library,
+        player,
+        events: broadcast::channel(16).0,
+        rescan: mpsc::channel(1).0,
+    };
+    let state = AppState::new("test-host".into(), "none".into(), services);
+    let router = router(state.clone(), &dir.join("web"));
+    TestApp { state, router, dir }
+}
+
+async fn get_json(app: &TestApp, path: &str) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .router
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or_default())
+}
+
+fn post_json(path: &str, body: &str) -> Request<Body> {
+    Request::post(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn health_reports_host_and_mode() {
+    let app = app("health");
+    let (status, body) = get_json(&app, "/api/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["host"], "test-host");
+    assert_eq!(body["display_mode"], "none");
+}
+
+#[tokio::test]
+async fn unknown_paths_get_the_app_shell() {
+    let app = app("shell");
+    let res = app
+        .router
+        .clone()
+        .oneshot(Request::get("/movies/42").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let body = to_bytes(res.into_body(), 4096).await.unwrap();
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains("<title>rpimc</title>")
+    );
+}
+
+#[tokio::test]
+async fn ready_reports_wake_waiters() {
+    let app = app("ready");
+    let mut rx = app.state.ui_ready();
+    app.router
+        .clone()
+        .oneshot(post_json("/api/ui/ready", r#"{"load_ms":450}"#))
+        .await
+        .unwrap();
+    assert!(rx.has_changed().unwrap());
+    assert_eq!(rx.borrow_and_update().load_ms, Some(450));
+}
+
+#[tokio::test]
+async fn movies_list_and_watched_toggle() {
+    let app = app("movies");
+    let (status, body) = get_json(&app, "/api/movies").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0]["title"], "Heat");
+    assert_eq!(body[0]["watched"], false);
+    let id = body[0]["id"].as_i64().unwrap();
+
+    let res = app
+        .router
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/movies/{id}/watched"),
+            r#"{"watched":true}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let (_, body) = get_json(&app, "/api/movies").await;
+    assert_eq!(body[0]["watched"], true);
+}
+
+#[tokio::test]
+async fn a_film_without_a_poster_is_404() {
+    let app = app("poster");
+    let (_, body) = get_json(&app, "/api/movies").await;
+    let id = body[0]["id"].as_i64().unwrap();
+    let (status, _) = get_json(&app, &format!("/api/movies/{id}/poster")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn playing_an_unknown_film_is_an_error_not_a_hang() {
+    let app = app("play-missing");
+    let res = app
+        .router
+        .clone()
+        .oneshot(post_json("/api/movies/999/play", "{}"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!app.state.player.busy());
+}

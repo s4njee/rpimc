@@ -1,0 +1,68 @@
+import type { MovieCard } from '../api/generated/MovieCard';
+
+export type Sort = 'title' | 'year' | 'added';
+export type Filter = 'all' | 'unwatched' | '4k' | 'hdr';
+
+export const SORT_LABELS: Record<Sort, string> = { title: 'A–Z', year: 'Year', added: 'Recently added' };
+export const FILTER_LABELS: Record<Filter, string> = { all: 'All', unwatched: 'Unwatched', '4k': '4K', hdr: 'HDR' };
+
+const is4k = (m: MovieCard) => (m.height ?? 0) >= 2000;
+
+export function view(movies: MovieCard[], filter: Filter, sort: Sort): MovieCard[] {
+  const kept = movies.filter((m) =>
+    filter === 'unwatched' ? !m.watched : filter === '4k' ? is4k(m) : filter === 'hdr' ? m.hdr !== null : true,
+  );
+  const byTitle = (a: MovieCard, b: MovieCard) => a.sort_title.localeCompare(b.sort_title) || (a.year ?? 0) - (b.year ?? 0);
+  switch (sort) {
+    case 'title':
+      return kept.sort(byTitle);
+    case 'year':
+      return kept.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || byTitle(a, b));
+    case 'added':
+      return kept.sort((a, b) => b.added_at - a.added_at || byTitle(a, b));
+  }
+}
+
+/** Short badges for a card: resolution and dynamic range. */
+export function badges(m: MovieCard): string[] {
+  const out: string[] = [];
+  if (is4k(m)) out.push('4K');
+  if (m.hdr) out.push(m.hdr.startsWith('dv') ? 'DV' : m.hdr === 'hlg' ? 'HLG' : 'HDR');
+  return out;
+}
+
+/** Share watched, for the resume bar; null when there is nothing to resume. */
+export function progress(m: MovieCard): number | null {
+  if (m.watched || m.position_s <= 0 || !m.duration_s) return null;
+  return Math.min(1, m.position_s / m.duration_s);
+}
+
+export function clock(seconds: number): string {
+  const s = Math.floor(seconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+
+/** Synthetic cards (`?fake=N`) for benchmarking without a library. */
+export function fakeMovies(count: number): MovieCard[] {
+  const a = ['Silent', 'Last', 'Hollow', 'Crimson', 'Northern', 'Paper', 'Glass', 'Distant'];
+  const b = ['Harbor', 'Signal', 'Garden', 'Frontier', 'Engine', 'Orchard', 'Station', 'Tide'];
+  return Array.from({ length: count }, (_, i) => {
+    const title = `The ${a[i % 8]} ${b[(i * 3 + (i >> 3)) % 8]}`;
+    return {
+      id: -1 - i,
+      title,
+      sort_title: title.slice(4).toLowerCase(),
+      year: 1968 + ((i * 7) % 57),
+      added_at: i,
+      has_poster: false,
+      height: i % 3 === 0 ? 2160 : 1080,
+      hdr: i % 5 === 0 ? 'hdr10' : null,
+      duration_s: 6000,
+      position_s: i % 7 === 0 ? 1800 : 0,
+      watched: i % 11 === 0,
+    };
+  });
+}

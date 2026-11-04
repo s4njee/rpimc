@@ -1,4 +1,5 @@
 mod config;
+mod library_task;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -6,10 +7,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use rpimc_display::Supervisor;
-use rpimc_server::AppState;
+use rpimc_display::{DisplayMode, Supervisor};
+use rpimc_library::Library;
+use rpimc_player::Player;
+use rpimc_server::{AppState, Services};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{broadcast, mpsc};
 use tracing::info;
 
 use crate::config::Config;
@@ -20,6 +24,10 @@ struct Cli {
     /// Config file (default: ~/.config/rpimc/config.toml if present).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Query string for the TV's page, e.g. `?bench&fake=1500` to run the
+    /// UI benchmark on the Pi without a keyboard.
+    #[arg(long, global = true, default_value = "")]
+    ui_query: String,
     #[command(subcommand)]
     command: Option<Cmd>,
 }
@@ -54,7 +62,7 @@ async fn main() -> Result<()> {
         .init();
     let cli = Cli::parse();
     let config = Config::load(cli.config.as_deref())?;
-    let running = start(&config).await?;
+    let running = start(&config, &cli.ui_query).await?;
 
     match cli.command.unwrap_or(Cmd::Serve) {
         Cmd::Serve => wait_for_signal().await?,
@@ -69,23 +77,56 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn start(config: &Config) -> Result<Running> {
+async fn start(config: &Config, ui_query: &str) -> Result<Running> {
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|h| h.trim().to_owned())
         .unwrap_or_default();
     let mode = format!("{:?}", config.display.mode).to_lowercase();
-    let state = AppState::new(host, mode);
 
+    let db = config.library.db_path();
+    let library = Arc::new(Library::open(&db, config.library.art_cache_dir())?);
+    let sources = library.sync_sources(&config.library.sources)?;
+    info!(db = %db.display(), sources = sources.len(), "library open");
+
+    // Chromium always loads from loopback, whatever address the API listens on.
+    let url = format!(
+        "http://127.0.0.1:{}/{ui_query}",
+        config.server.listen.port()
+    );
+    let display = Supervisor::spawn(config.display.mode, config.display.cage.clone(), url);
+    let owns_display = config.display.mode == DisplayMode::Cage;
+    let player = Player::new(
+        config.player.clone(),
+        display.clone(),
+        owns_display,
+        library.clone(),
+    );
+
+    let events = broadcast::channel(256).0;
+    let (rescan, rescan_rx) = mpsc::channel(1);
+    tokio::spawn(library_task::run(library_task::Task {
+        library: library.clone(),
+        sources,
+        events: events.clone(),
+        rescan: rescan_rx,
+        every: Duration::from_secs(config.library.rescan_minutes.max(1) * 60),
+        probe_jobs: config.library.probe_jobs.max(1),
+        ffprobe: config.player.ffprobe.clone(),
+    }));
+
+    let services = Services {
+        library,
+        player,
+        events,
+        rescan,
+    };
+    let state = AppState::new(host, mode, services);
     let listener = TcpListener::bind(config.server.listen)
         .await
         .with_context(|| format!("binding {}", config.server.listen))?;
     let app = rpimc_server::router(state.clone(), &config.server.web_dir);
     tokio::spawn(async move { axum::serve(listener, app).await });
     info!(listen = %config.server.listen, web = %config.server.web_dir.display(), "serving");
-
-    // Chromium always loads from loopback, whatever address the API listens on.
-    let url = format!("http://127.0.0.1:{}/", config.server.listen.port());
-    let display = Supervisor::spawn(config.display.mode, config.display.cage.clone(), url);
     Ok(Running { state, display })
 }
 

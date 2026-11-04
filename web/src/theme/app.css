@@ -84,7 +84,7 @@ html, body {
 .page-head { display: flex; justify-content: space-between; align-items: flex-start; }
 h1 { font-size: 58px; font-weight: 800; letter-spacing: -0.02em; line-height: 1; }
 .sub { margin-top: 12px; font-size: 26px; font-weight: 500; color: var(--ink-muted); letter-spacing: 0.02em; }
-.clock { font-size: 26px; font-weight: 600; color: var(--ink-body); letter-spacing: 0.02em; }
+.clock { position: fixed; top: 64px; right: var(--gutter); font-size: 26px; font-weight: 600; color: var(--ink-body); letter-spacing: 0.02em; }
 
 .chips { display: flex; gap: 14px; margin: 34px 0 30px; }
 .chip {
@@ -97,9 +97,13 @@ h1 { font-size: 58px; font-weight: 800; letter-spacing: -0.02em; line-height: 1;
   color: var(--ink-body);
 }
 .chip.active { color: var(--ink); font-weight: 700; }
+.chip.sort { color: var(--accent-text); }
 .chip.focused { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
 
-/* grid: scrolled with a transform so it stays on the compositor */
+/* grid: virtualized (MovieGrid.tsx) and scrolled with a transform so it
+   stays on the compositor */
+
+.grid-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 .viewport {
   flex: 1;
@@ -111,21 +115,56 @@ h1 { font-size: 58px; font-weight: 800; letter-spacing: -0.02em; line-height: 1;
 
 .grid {
   position: relative;
-  display: grid;
-  grid-template-columns: repeat(var(--columns), 1fr);
-  gap: var(--row-gap) var(--gap);
   transition: transform 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
   will-change: transform;
 }
 
-.card { min-width: 0; }
+/* left/top come from MovieGrid; spatial nav reads them through offsetLeft. */
+.card { position: absolute; min-width: 0; }
 .poster {
+  position: relative;
   aspect-ratio: 2 / 3;
   border-radius: var(--radius-card);
   background: var(--placeholder);
   overflow: hidden;
   transition: transform 150ms ease-out;
 }
+.poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.poster-title {
+  position: absolute;
+  inset: auto 18px 20px;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--ink-secondary);
+}
+.badges { position: absolute; top: 12px; left: 12px; display: flex; gap: 6px; }
+.badge {
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.watched {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 20px;
+  font-weight: 800;
+}
+.progress { position: absolute; left: 12px; right: 12px; bottom: 12px; height: 6px; border-radius: 3px; background: rgba(0, 0, 0, 0.5); }
+.progress > div { height: 100%; border-radius: 3px; background: var(--accent-ring); }
+
 .card-title {
   margin-top: 16px;
   font-size: 23px;
@@ -142,8 +181,62 @@ h1 { font-size: 58px; font-weight: 800; letter-spacing: -0.02em; line-height: 1;
   outline: var(--focus-width) solid var(--accent-ring);
   outline-offset: var(--focus-offset);
   transform: scale(var(--focus-scale));
+  overflow: visible;
 }
+.card.focused .poster > img { border-radius: var(--radius-card); }
 .card.focused .card-title { color: var(--ink); font-weight: 600; }
+
+.empty { margin-top: 60px; max-width: 1100px; color: var(--ink-body); font-size: 25px; line-height: 1.5; }
+.empty h2 { font-size: 42px; font-weight: 800; color: var(--ink); margin-bottom: 18px; }
+.empty code { font-size: 22px; color: var(--accent-text); }
+
+/* dialog */
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: grid;
+  place-items: center;
+  z-index: 8;
+}
+.dialog {
+  min-width: 720px;
+  padding: 48px 56px;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.dialog h2 { font-size: 42px; font-weight: 800; letter-spacing: -0.015em; margin-bottom: 14px; }
+.button {
+  all: unset;
+  padding: 18px 30px;
+  border-radius: 12px;
+  background: var(--chip-fill);
+  border: 1px solid var(--chip-border);
+  font: 700 26px var(--font);
+  color: var(--ink);
+}
+.button.focused { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+/* playing (shown under mpv's window; visible on a desktop) */
+
+.now-playing {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.86);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 160px;
+  z-index: 6;
+}
+.now-playing .eyebrow { font-size: 20px; font-weight: 700; letter-spacing: 0.18em; color: var(--accent-text); }
+.np-title { margin-top: 18px; font-size: 72px; font-weight: 800; letter-spacing: -0.02em; }
+.np-time { margin-top: 22px; font-size: 26px; font-weight: 600; color: var(--ink-body); }
 
 /* overlays */
 

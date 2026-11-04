@@ -517,3 +517,22 @@ loop end to end in Rust before metadata work starts.
 | HLG and Dolby Vision behaviour | P3.7 |
 | Bitstreaming through PipeWire on the Pi | P3.8 documents what works; PCM always works |
 | Chromium memory over long uptimes on 4 GB | R5.2 soak; restart Chromium during idle if it climbs |
+
+---
+
+## 10. Progress
+
+### M1 — 2026-11-03
+
+Measured on neo (Pi 5, 4K TV, 4K output at scale 2):
+
+| Check | Result |
+|---|---|
+| Grid with 1,500 cards (63 in the page), navigate benchmark | 58.2 fps, p95 17.4 ms, p99 34 ms, none over 50 ms |
+| 4K60 HEVC SDR in cage | plays to the end, marked watched |
+| 4K23.976 and 4K25 HDR10 via handoff | display released in 141–185 ms; BT2020_RGB, 12-bit, P030, TV at the clip's rate; plays to the end; cage back |
+| Cage killed while running | restarted after 1 s |
+
+Done: F0.1 (except CI, and `npm run dev` untested while the desktop's Node is broken), F0.2, F0.4, F0.5 (except `tools/bench.sh`), L1.1 (config only), L1.3 (movie names; episode and folder parsers come with M3), L1.4 (movies; no inotify yet, a 30-minute rescan instead), U4.1 (except A–Z jump and rating/genre, which need scrapers), P3.1 (4K60 HEVC verified; H.264 and VP9 in cage still to check on neo), P3.2. The HDR handoff from P3.5 works through the player already.
+
+Left in M1: F0.3 (install script and `rpimc-display-helper`; HDR's `max bpc` step still uses the spike's script through `sudo -n`), F0.6 (installing the boot service needs the owner's go-ahead), `tools/bench.sh`, CI.
