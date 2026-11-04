@@ -3,6 +3,7 @@
 //! Every method blocks (SQLite, filesystem): async callers use
 //! `spawn_blocking`. Probing is the exception, being an ffprobe subprocess.
 
+mod anime;
 mod art;
 mod db;
 pub mod episodes;
@@ -21,6 +22,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+pub use anime::{AnimeMapRow, EpisodeNumber};
 pub use meta::{
     ArtKind, CastEntry, Job, MatchQuery, MissingArt, MovieDetail, MovieMetadata, Origin,
     RatingEntry,
@@ -229,10 +231,26 @@ impl Library {
             |r| r.get(0),
         )?;
         let reparse = rules < names::NAME_RULES;
+        if reparse {
+            // Folds depend on where files land: they are rebuilt when the
+            // series are matched again after this scan.
+            tx.execute(
+                "DELETE FROM episode_alias WHERE series_id IN (SELECT id FROM series WHERE source_id = ?1)",
+                [source.id],
+            )?;
+        }
         let mut stats = match source.kind {
             SourceKind::Movies => scan::scan_movies(&tx, source.id, root, reparse, progress)?,
             kind => series_scan::scan_series(&tx, source.id, kind, root, reparse, progress)?,
         };
+        if reparse && source.kind != SourceKind::Movies {
+            // Files may have moved between episodes: match and map again.
+            tx.execute(
+                "UPDATE series_job SET state = 'pending', attempts = 0, next_attempt = 0
+                 WHERE series_id IN (SELECT id FROM series WHERE source_id = ?1)",
+                [source.id],
+            )?;
+        }
         tx.execute(
             "UPDATE source SET name_rules = ?2 WHERE id = ?1",
             params![source.id, names::NAME_RULES],

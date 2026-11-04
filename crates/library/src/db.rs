@@ -218,6 +218,35 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (source_id, group_key)
     );
     "#,
+    // 8: anime episodes onto TMDB (S2.6). The community AniList → TMDB list,
+    // each anime series' AniList sequel chain, and episode name keys folded
+    // into another episode of the series (absolute "05" is S01E05).
+    r#"
+    CREATE TABLE anime_map (
+        anilist_id  INTEGER PRIMARY KEY,
+        tmdb_tv     INTEGER,
+        tmdb_movie  INTEGER,
+        season      INTEGER,
+        offset      INTEGER
+    );
+    CREATE TABLE kv (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    ALTER TABLE series ADD COLUMN chain TEXT;
+    CREATE TABLE episode_alias (
+        series_id  INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        name_key   TEXT NOT NULL,
+        episode_id INTEGER NOT NULL REFERENCES episode(id) ON DELETE CASCADE,
+        PRIMARY KEY (series_id, name_key)
+    );
+    "#,
+    // 9: the first folding put other seasons' and spin-offs' "01" on
+    // S01E01. Unfold everything; name rules v3 re-place the files on the
+    // next scan, which queues the series to fold again under stricter rules.
+    r#"
+    DELETE FROM episode_alias;
+    "#,
 ];
 
 pub(crate) struct Db(Mutex<Connection>);

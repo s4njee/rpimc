@@ -80,6 +80,7 @@ impl Scraper {
                         info!(provider, series = n, "new episodes aired: refreshing");
                     }
                 }
+                self.refresh_anime_map().await;
                 last_airing = Some(tokio::time::Instant::now());
             }
             if self.omdb.is_some()
@@ -458,7 +459,23 @@ mod tests {
         "title": {"romaji": "SPY×FAMILY", "english": "SPY x FAMILY", "native": "SPY×FAMILY"},
         "synonyms": [], "coverImage": {"extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx140960.jpg"},
         "description": "A spy<br>needs a family.", "genres": ["Action", "Comedy"], "averageScore": 85,
-        "popularity": 500000, "nextAiringEpisode": null, "relations": {"edges": []}}]}}}"#;
+        "popularity": 500000, "nextAiringEpisode": null,
+        "relations": {"edges": [{"relationType": "SEQUEL", "node": {"id": 142838, "format": "TV", "type": "ANIME"}}]}}]}}}"#;
+    /// The second cour, as `media(142838)` answers.
+    const SPY_PART_2: &str = r#"{"data": {"Media": {"id": 142838, "format": "TV", "episodes": 13,
+        "status": "FINISHED", "seasonYear": 2022, "startDate": {"year": 2022, "month": 10, "day": 1},
+        "title": {"romaji": "SPY×FAMILY Part 2", "english": "SPY x FAMILY Cour 2"}, "synonyms": [],
+        "coverImage": {}, "genres": [], "popularity": 300000, "relations": {"edges": []}}}}"#;
+    const SPY_TV: &str = r#"{"id": 120089, "name": "SPY x FAMILY", "original_name": "SPY×FAMILY",
+        "overview": "", "first_air_date": "2022-04-09", "backdrop_path": "/spy-bd.jpg",
+        "seasons": [{"season_number": 1, "episode_count": 25}, {"season_number": 2, "episode_count": 12}]}"#;
+    const SPY_S1: &str = r#"{"episodes": [
+        {"season_number": 1, "episode_number": 1, "name": "Operation Strix", "overview": "Twilight.",
+         "air_date": "2022-04-09", "still_path": "/spy1.jpg", "runtime": 24},
+        {"season_number": 1, "episode_number": 2, "name": "Secure a Wife", "overview": "",
+         "air_date": "2022-04-16", "still_path": "/spy2.jpg", "runtime": 24},
+        {"season_number": 1, "episode_number": 13, "name": "Project Apple", "overview": "",
+         "air_date": "2022-10-01", "still_path": "/spy13.jpg", "runtime": 24}]}"#;
     const SEVERANCE_SEARCH: &str = r#"{"results": [{"id": 95396, "name": "Severance",
         "original_name": "Severance", "first_air_date": "2022-02-17", "popularity": 90}]}"#;
     const SEVERANCE: &str = r#"{"id": 95396, "name": "Severance", "original_name": "Severance",
@@ -495,7 +512,18 @@ mod tests {
             } else if req.url.contains("/movie/949") {
                 ok(HEAT.as_bytes().to_vec())
             } else if req.url.contains("graphql.anilist.co") {
-                ok(SPY.as_bytes().to_vec())
+                let body = req.body.as_deref().unwrap_or("");
+                ok(if body.contains("\"id\":142838") {
+                    SPY_PART_2
+                } else {
+                    SPY
+                }
+                .as_bytes()
+                .to_vec())
+            } else if req.url.contains("/tv/120089/season/1") {
+                ok(SPY_S1.as_bytes().to_vec())
+            } else if req.url.contains("/tv/120089") {
+                ok(SPY_TV.as_bytes().to_vec())
             } else if req.url.contains("/search/tv") {
                 ok(SEVERANCE_SEARCH.as_bytes().to_vec())
             } else if req.url.contains("/tv/95396/season/1") {
@@ -734,5 +762,101 @@ mod tests {
             !asked.iter().any(|u| u.contains("s1e1.jpg")),
             "stills wait to be shown"
         );
+    }
+
+    #[tokio::test]
+    async fn absolute_anime_episodes_fold_and_take_tmdb_titles_through_the_chain() {
+        let mut s = setup("anime-map", FOUND, 200, None);
+        let dir = s.dir.join("anime/Spy x Family");
+        std::fs::create_dir_all(dir.join("Season 1")).unwrap();
+        std::fs::write(dir.join("Spy x Family - 01.mkv"), b"a1").unwrap();
+        std::fs::write(dir.join("Spy x Family - 13.mkv"), b"a13").unwrap();
+        std::fs::write(dir.join("Season 1/Spy x Family S01E01.mkv"), b"s1e1").unwrap();
+        // A spin-off's "02" in a subfolder is not S01E02.
+        std::fs::create_dir_all(dir.join("Spy x Family Code White")).unwrap();
+        std::fs::write(dir.join("Season 1/Spy x Family S01E02.mkv"), b"s1e2").unwrap();
+        std::fs::write(
+            dir.join("Spy x Family Code White/Spy x Family Code White - 02.mkv"),
+            b"cw2",
+        )
+        .unwrap();
+        let sources = s
+            .library
+            .sync_sources(&[
+                SourceConfig {
+                    name: "Films".into(),
+                    path: s.dir.join("films"),
+                    kind: SourceKind::Movies,
+                },
+                SourceConfig {
+                    name: "Anime".into(),
+                    path: s.dir.join("anime"),
+                    kind: SourceKind::Anime,
+                },
+            ])
+            .unwrap();
+        let anime = sources
+            .iter()
+            .find(|x| x.kind == SourceKind::Anime)
+            .unwrap();
+        s.library.scan(anime, |_| {}).unwrap();
+        s.library
+            .replace_anime_map(&[
+                (140960, Some(120089), None, Some(1), None),
+                (142838, Some(120089), None, Some(1), None),
+            ])
+            .unwrap();
+        let id = s.library.series_cards(SourceKind::Anime).unwrap()[0].id;
+        assert_eq!(s.library.series_episodes(id).unwrap().len(), 5);
+
+        // AniList: the match, then the second cour for episode 13.
+        assert_eq!(s.scraper.batch(Queue::Series, "anilist").await, 1);
+        let eps = s.library.series_episodes(id).unwrap();
+        assert_eq!(
+            eps.len(),
+            4,
+            "only absolute 01 folded, into S01E01: {eps:?}"
+        );
+        assert!(
+            eps.iter().any(|e| e.1.is_none() && e.2 == Some(2)),
+            "the spin-off's 02 stays apart"
+        );
+        let s1e1 = eps.iter().find(|e| e.1 == Some(1)).unwrap().0;
+        assert_eq!(
+            s.library
+                .item_files(rpimc_library::Item::Episode(s1e1))
+                .unwrap()
+                .len(),
+            2
+        );
+        let chain = s.library.series_chain(id).unwrap().unwrap();
+        assert!(chain.contains("142838"), "{chain}");
+
+        // TMDB: absolute 13 is S01E13 (the second cour, offset 12).
+        assert_eq!(s.scraper.batch(Queue::Series, "tmdb").await, 1);
+        let d = s.library.series_detail(id).unwrap().unwrap();
+        let titles: Vec<_> = d
+            .seasons
+            .iter()
+            .flat_map(|x| &x.episodes)
+            .map(|e| e.title.clone())
+            .collect();
+        assert!(
+            titles.contains(&Some("Operation Strix".into())),
+            "{titles:?}"
+        );
+        assert!(titles.contains(&Some("Project Apple".into())), "{titles:?}");
+        assert!(d.has_backdrop, "TMDB backdrop for anime");
+        let ep = |season: Option<u32>, n: u32| {
+            d.seasons
+                .iter()
+                .flat_map(|x| &x.episodes)
+                .find(|e| e.season == season && e.episode == Some(n))
+                .unwrap()
+                .title
+                .clone()
+        };
+        assert_eq!(ep(Some(1), 2), Some("Secure a Wife".into()));
+        assert_eq!(ep(None, 2), None, "the spin-off's 02 stays undescribed");
     }
 }

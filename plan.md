@@ -686,10 +686,56 @@ Series merge and fix-match (schema v7):
   old match's artwork, merges if another folder has that entry and
   refetches. Little Witch Academia S01 → the 2017 TV series on neo.
 
-Left in M3: TMDB TV against the real library (needs the key), S2.6 anime
-episode mapping (absolute numbers across the sequel chain, TMDB episode
-titles for anime; also needed where merged folders number one season
-differently, as ERASED's "01–12" and "S01E01–12" now sit side by side); collection folders ("Mobile Suit Gundam Complete Collection",
+S2.6 anime episode mapping (schema v8–v9):
+
+- The community list (Fribb/anime-lists, 7.5 MB, about 8,300 AniList
+  entries with a TMDB id) loads into `anime_map` weekly; a download that
+  fails or parses short keeps the last copy. Its first load re-queues every
+  anime series.
+- After an AniList match the sequel chain is walked only as far as the
+  absolute numbers on disk reach (Spy x Family 01–25: one more request),
+  and stored on the series. `anime_map::layout` places absolute episodes on
+  TMDB: the list's season, its episode offset where given (Attack on Titan
+  S3 part 2: 12), else the season's earlier cours added up (Spy x Family
+  part 2 has no offset: S01E13–25). Entries without a season (One Piece)
+  count through TMDB's seasons. The chain stops at an entry of unknown
+  length, another show, or one the list lacks; what lies beyond is left
+  undescribed.
+- Folding: an absolute episode that lands on a season episode on disk
+  becomes that episode (`episode_alias` keeps it there on rescans), files
+  as versions. Only when every file of it sits in a folder named for the
+  matched entry: the first run folded fansub "01"s from other seasons' and
+  spin-offs' subfolders (Food Wars! Gou no Sara, DanMachi Sword Oratoria,
+  Mob Psycho 100 III) into S01E01. Schema v9 undid every fold; name rules
+  v3 re-placed the files and a re-placing scan now re-queues its series.
+  The second run still folded "Attack On Titan (OVA)" and "Shokugeki no
+  Souma (Season 5) … (Food Wars! Season 5)": the title test drops
+  parentheses. Folders and files marked OVA/OAD/ONA/special/movie, or
+  naming a season other than 1, no longer fold; a folder naming its season
+  twice is that season (name rules v4); and a rules change drops the
+  source's folds before re-placing, to rebuild them.
+- The TMDB step applies the same folder test to absolute episodes, so a
+  slot shared by several seasons' "13" (Mob Psycho 100 with its "II" and
+  "III" subfolders) stays undescribed.
+- On neo: 101 of 116 anime series matched (five pairs merged by AniList
+  id), 90 of them with a TMDB show from the list; four chains walked past
+  their first entry (Spy x Family, Mob Psycho 100, Tokyo Ghoul, Mobile Suit
+  Gundam); 68 episodes folded in five series (Mushi-shi, Haikyuu!!, ERASED,
+  Violet Evergarden, Blue Submarine No. 6), each a second release of the
+  same season, spot-checked by file path. Roman-numeral season folders
+  ("Mob Psycho 100 III") are not yet read as seasons.
+- With a TMDB key: the seasons needed are fetched once each; a part whose
+  first episode's TMDB air date is more than 60 days from AniList's start
+  date is skipped (no details rather than a cour's worth of wrong titles);
+  TMDB's backdrop and logo fill anime series pages.
+- Not done: AniList entries for "Season N" folders (season folders keep
+  their own numbers, which follow TMDB/TVDB in practice), `series.json`
+  overrides, and the 20-series fixture set (6 cases from real list rows so
+  far); per-season folders matched to different AniList entries of one
+  show stay separate series.
+
+Left in M3: TMDB TV and anime titles against the real library (needs the
+key); collection folders ("Mobile Suit Gundam Complete Collection",
 "Studio Ghibli") merge into one series until matched or split by
 series.json; anime films (Akira) show as one-episode series until AniList
 says they are films.

@@ -883,3 +883,61 @@ fn a_provider_cannot_merge_away_a_locked_match() {
     );
     assert_eq!(f.lib.series_cards(SourceKind::Anime).unwrap().len(), 2);
 }
+
+#[test]
+fn folded_episodes_stay_folded_and_the_anime_map_round_trips() {
+    let (f, anime) = series_fixture("fold", SourceKind::Anime);
+    let root = PathBuf::from(&anime.path);
+    touch(&root.join("Erased/Season 1/Erased S01E05.mkv"), b"s");
+    touch(&root.join("Erased/Erased - 05.mkv"), b"a");
+    f.lib.scan(&anime, |_| {}).unwrap();
+    let id = f.lib.series_cards(SourceKind::Anime).unwrap()[0].id;
+    let eps = f.lib.series_episodes(id).unwrap();
+    assert_eq!(eps.len(), 2);
+    let abs = eps.iter().find(|e| e.1.is_none()).unwrap().0;
+    let s1 = eps.iter().find(|e| e.1 == Some(1)).unwrap().0;
+    f.lib
+        .save_item_progress(Item::Episode(abs), 600.0, Some(1400.0))
+        .unwrap();
+
+    f.lib.fold_episode(abs, s1).unwrap();
+    let check = |f: &Fixture| {
+        let eps = f.lib.series_episodes(id).unwrap();
+        assert_eq!(eps, [(s1, Some(1), Some(5))]);
+        assert_eq!(
+            f.lib.item_files(Item::Episode(s1)).unwrap().len(),
+            2,
+            "both files are versions"
+        );
+        assert_eq!(
+            f.lib.item_playstate(Item::Episode(s1)).unwrap().position_s,
+            600.0
+        );
+    };
+    check(&f);
+    f.lib.scan(&anime, |_| {}).unwrap();
+    check(&f);
+    assert!(f.lib.fold_episode(s1, s1).is_err());
+
+    assert_eq!(f.lib.anime_map_fetched_at().unwrap(), None);
+    f.lib
+        .replace_anime_map(&[
+            (140960, Some(120089), None, Some(1), None),
+            (199, None, Some(129), None, None),
+        ])
+        .unwrap();
+    assert_eq!(
+        f.lib.anime_map(140960).unwrap(),
+        Some((140960, Some(120089), None, Some(1), None))
+    );
+    assert_eq!(f.lib.anime_map(1).unwrap(), None);
+    assert!(f.lib.anime_map_fetched_at().unwrap().is_some());
+    f.lib
+        .replace_anime_map(&[(1, Some(2), None, None, None)])
+        .unwrap();
+    assert_eq!(
+        f.lib.anime_map(140960).unwrap(),
+        None,
+        "a new list replaces the old"
+    );
+}

@@ -180,29 +180,43 @@ pub(crate) fn scan_series(
         };
         touched.insert(series_id);
 
-        let e = &p.episode;
-        tx.execute(
-            "INSERT INTO episode (series_id, season, episode, episode_end, air_date, title, name_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(series_id, name_key) DO UPDATE SET
-                 episode_end = COALESCE(excluded.episode_end, episode_end),
-                 air_date = COALESCE(air_date, excluded.air_date),
-                 title = COALESCE(title, excluded.title)",
-            params![
-                series_id,
-                p.season,
-                e.episode,
-                e.episode_end,
-                e.air_date,
-                (!e.title.is_empty()).then_some(&e.title),
-                p.name_key
-            ],
-        )?;
-        let episode_id: i64 = tx.query_row(
-            "SELECT id FROM episode WHERE series_id = ?1 AND name_key = ?2",
-            params![series_id, p.name_key],
-            |r| r.get(0),
-        )?;
+        // An episode folded into another (absolute "05" is S01E05) keeps
+        // its files there.
+        let folded: Option<i64> = tx
+            .query_row(
+                "SELECT episode_id FROM episode_alias WHERE series_id = ?1 AND name_key = ?2",
+                params![series_id, p.name_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let episode_id: i64 = match folded {
+            Some(id) => id,
+            None => {
+                let e = &p.episode;
+                tx.execute(
+                "INSERT INTO episode (series_id, season, episode, episode_end, air_date, title, name_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(series_id, name_key) DO UPDATE SET
+                     episode_end = COALESCE(excluded.episode_end, episode_end),
+                     air_date = COALESCE(air_date, excluded.air_date),
+                     title = COALESCE(title, excluded.title)",
+                params![
+                    series_id,
+                    p.season,
+                    e.episode,
+                    e.episode_end,
+                    e.air_date,
+                    (!e.title.is_empty()).then_some(&e.title),
+                    p.name_key
+                ],
+            )?;
+                tx.query_row(
+                    "SELECT id FROM episode WHERE series_id = ?1 AND name_key = ?2",
+                    params![series_id, p.name_key],
+                    |r| r.get(0),
+                )?
+            }
+        };
 
         if existing.is_some() && unchanged {
             // Same file, better rules: only where it belongs changes.

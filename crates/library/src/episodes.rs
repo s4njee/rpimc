@@ -382,10 +382,12 @@ pub fn season_in_name(name: &str) -> Option<u32> {
     if RANGE.is_match(name) {
         return None;
     }
-    let found: Vec<u32> = ONE
+    // "(Season 5) … (Food Wars! Season 5)" says it twice.
+    let mut found: Vec<u32> = ONE
         .captures_iter(name)
         .filter_map(|c| c[1].parse().ok())
         .collect();
+    found.dedup();
     match found.as_slice() {
         [one] => Some(*one),
         _ => None,
@@ -640,6 +642,18 @@ mod tests {
     #[test]
     fn seasons_named_in_release_folders() {
         assert_eq!(season_in_name("Dexter S05"), Some(5));
+        assert_eq!(
+            season_in_name(
+                "[Anime Time] Shokugeki No Souma (Season 5) [1080p] (Food Wars! Season 5) [Batch]"
+            ),
+            Some(5),
+            "said twice"
+        );
+        assert_eq!(
+            season_in_name("Show S01 and S02"),
+            None,
+            "two different seasons"
+        );
         assert_eq!(
             season_in_name("Scrubs Season 1  [1080p AI x265 10bit Joy]"),
             Some(1)

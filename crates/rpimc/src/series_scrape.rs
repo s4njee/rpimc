@@ -1,7 +1,7 @@
 //! Series matching: anime on AniList, TV shows on TMDB (series, then the
 //! seasons on disk for episode titles, plots and stills).
 
-use rpimc_library::{ArtKind, EpisodeMetadata, Origin, SeriesMetadata};
+use rpimc_library::{ArtKind, EpisodeMetadata, Origin, SeriesMetadata, SourceKind};
 use rpimc_scrape::anilist::Media;
 use rpimc_scrape::score::decide;
 use rpimc_scrape::tmdb::{TvDetails, TvEpisode};
@@ -72,7 +72,7 @@ impl Scraper {
                 .await;
         }
         info!(series_id, anilist_id = media.id, title = %media.title(self.prefer_english), format = ?media.format, "matched on AniList");
-        Ok(())
+        self.map_anime(series_id, &media).await
     }
 
     pub(crate) async fn match_show(&self, series_id: i64) -> Result<(), ProviderError> {
@@ -83,6 +83,10 @@ impl Scraper {
         let query = blocking(lib, move |l| l.series_query(series_id))
             .await
             .map_err(local_err)?;
+        // Anime is matched on AniList; TMDB only describes its episodes.
+        if query.kind == SourceKind::Anime {
+            return self.anime_episodes(series_id).await;
+        }
         let tmdb_id = match query.tmdb_id {
             Some(id) => id,
             None => {
@@ -155,7 +159,7 @@ impl Scraper {
     }
 
     /// Downloads one piece of series artwork unless the series has its own.
-    async fn series_art(
+    pub(crate) async fn series_art(
         &self,
         series_id: i64,
         kind: ArtKind,

@@ -368,6 +368,15 @@ impl Library {
         )?)
     }
 
+    /// Queues every series of one provider again (after the anime list
+    /// first loads, to map what was matched without it).
+    pub fn requeue_series(&self, provider: &str) -> Result<usize> {
+        Ok(self.db.lock().execute(
+            "UPDATE series_job SET state = 'pending', attempts = 0, next_attempt = 0 WHERE provider = ?1",
+            [provider],
+        )?)
+    }
+
     pub fn pending_series_jobs(&self, provider: &str) -> Result<u32> {
         Ok(self.db.lock().query_row(
             "SELECT COUNT(*) FROM series_job WHERE provider = ?1 AND state = 'pending'",
@@ -497,8 +506,16 @@ fn merge_series(tx: &rusqlite::Transaction<'_>, from: i64, into: i64) -> Result<
                  last_played = MAX(COALESCE(last_played, 0), COALESCE(excluded.last_played, 0))",
             params![episode, twin],
         )?;
+        tx.execute(
+            "UPDATE episode_alias SET episode_id = ?2 WHERE episode_id = ?1",
+            params![episode, twin],
+        )?;
         tx.execute("DELETE FROM episode WHERE id = ?1", [episode])?;
     }
+    tx.execute(
+        "UPDATE OR REPLACE episode_alias SET series_id = ?2 WHERE series_id = ?1",
+        params![from, into],
+    )?;
     tx.execute(
         "INSERT OR REPLACE INTO series_alias (source_id, group_key, series_id)
          SELECT source_id, group_key, ?2 FROM series WHERE id = ?1",

@@ -2,6 +2,7 @@
 //! trait, with rate limits, credential redaction and recorded fixtures.
 
 pub mod anilist;
+pub mod anime_map;
 pub mod error;
 pub mod http;
 pub mod image;

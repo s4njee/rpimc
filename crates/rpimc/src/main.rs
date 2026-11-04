@@ -1,3 +1,4 @@
+mod anime_scrape;
 mod config;
 mod library_task;
 mod scrape_task;
