@@ -130,7 +130,6 @@ mod tests {
             [player.hdr]
             mpv = "/opt/mpv-dev/bin/mpv"
             args = ["--drm-mode={mode}"]
-            pre = [["sudo", "-n", "set-max-bpc.sh"]]
             "#,
         )
         .unwrap();
@@ -141,7 +140,8 @@ mod tests {
             config.library.sources[0].kind,
             rpimc_library::SourceKind::Movies
         );
-        assert_eq!(config.player.hdr.unwrap().pre[0][0], "sudo");
+        let hdr = config.player.hdr.unwrap();
+        assert_eq!((hdr.connector.as_str(), hdr.max_bpc), ("HDMI-A-1", 12));
     }
 
     #[test]

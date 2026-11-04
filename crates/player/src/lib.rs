@@ -46,10 +46,24 @@ pub struct HdrConfig {
     pub mpv: String,
     /// `{mode}` becomes the film's own WxH@rate.
     pub args: Vec<String>,
-    /// Run after the display is released and before mpv, e.g. raising the
-    /// connector's max bpc (needs root while nobody holds DRM master).
+    /// The HDMI connector whose "max bpc" is raised before playback.
+    #[serde(default = "default_connector")]
+    pub connector: String,
+    /// "max bpc" for HDR (12 gives 12-bit BT.2020); 0 leaves it alone. mpv
+    /// never sets it and after a reboot it is 8.
+    #[serde(default = "default_max_bpc")]
+    pub max_bpc: u64,
+    /// Commands run after the display is released and before mpv.
     #[serde(default)]
     pub pre: Vec<Vec<String>>,
+}
+
+fn default_connector() -> String {
+    "HDMI-A-1".into()
+}
+
+fn default_max_bpc() -> u64 {
+    12
 }
 
 impl Default for PlayerConfig {
@@ -283,6 +297,21 @@ impl Player {
                     .and_then(|p| p.video.as_ref())
                     .map(|v| format!("{}x{}@{:.3}", v.width, v.height, v.fps()));
                 inner.display.release().await?;
+                if hdr.max_bpc > 0 {
+                    // Nobody holds the display now, so this needs no root.
+                    let (connector, bpc) = (hdr.connector.clone(), hdr.max_bpc);
+                    match tokio::task::spawn_blocking(move || {
+                        rpimc_display::set_max_bpc(&connector, bpc)
+                    })
+                    .await
+                    {
+                        Ok(Ok(set)) => info!(bpc = set, "max bpc set"),
+                        Ok(Err(e)) => {
+                            warn!(error = %format!("{e:#}"), "setting max bpc failed; HDR may go out at 8-bit")
+                        }
+                        Err(e) => warn!(error = %e, "setting max bpc panicked"),
+                    }
+                }
                 for pre in &hdr.pre {
                     match Command::new(&pre[0]).args(&pre[1..]).output().await {
                         Ok(out) if out.status.success() => {}

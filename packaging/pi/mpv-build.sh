@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 #
-# atrium/packaging/pi/mpv-build.sh — Atrium's mpv for 4K/HDR playback (S6.5).
+# packaging/pi/mpv-build.sh — the HDR player: mpv with Atrium's overlay-hdr.patch.
 #
-# Runs ON the Pi as the user Atrium runs as; install.sh calls it. Builds mpv
-# at a pinned release with packaging/pi/mpv/overlay-hdr.patch (HDR signalling
-# for zero-copy KMS plane playback, see VERIFIED.md) and installs it to
-# /opt/mpv-dev. The system mpv and libmpv are never touched. A stamp of the
+# Copied from Atrium (atrium/packaging/pi/mpv-build.sh, plan S6.5) with only
+# the install prefix and cache directory changed. Runs ON the Pi as the user
+# rpimc runs as; install.sh calls it. Builds mpv at a pinned release with
+# packaging/pi/mpv/overlay-hdr.patch (HDR signalling for zero-copy KMS plane
+# playback, see atrium/packaging/pi/VERIFIED.md) and installs it to
+# /opt/rpimc-mpv. The system mpv and libmpv are never touched. A stamp of the
 # commit and patch hash skips rebuilding an up-to-date install. About two
 # minutes on a Pi 4 once the build dependencies are installed.
 #
@@ -17,11 +19,11 @@ MPV_REPO=https://github.com/mpv-player/mpv.git
 MPV_TAG=v0.40.0
 MPV_COMMIT=e48ac7ce08462f5e33af6ef9deeac6fa87eef01e
 
-PREFIX=/opt/mpv-dev  # kAtriumMpv in src/app/main.cpp
+PREFIX=${RPIMC_MPV_PREFIX:-/opt/rpimc-mpv}  # [player.hdr] mpv in config.toml
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCH="$HERE/mpv/overlay-hdr.patch"
-SRC="$HOME/.cache/atrium/mpv"
-STAMP="$PREFIX/share/atrium-mpv-build"
+SRC="$HOME/.cache/rpimc/mpv"
+STAMP="$PREFIX/share/rpimc-mpv-build"
 
 BUILD_DEPS=(
   git meson ninja-build pkg-config
@@ -32,7 +34,7 @@ BUILD_DEPS=(
   libpipewire-0.3-dev libasound2-dev
 )
 
-# Lua stays on: Atrium passes --no-osc, which a Lua-less mpv rejects at start.
+# Lua stays on: a Lua-less mpv rejects --no-osc at start.
 MESON_OPTS=(
   --prefix="$PREFIX" --buildtype=release
   -Dlibmpv=false -Dcplayer=true
@@ -67,7 +69,7 @@ run() {
 }
 
 if [[ "$(id -u)" -eq 0 ]]; then
-  echo "mpv-build.sh: run as the user Atrium runs as, not root" >&2
+  echo "mpv-build.sh: run as the user rpimc runs as, not root" >&2
   exit 2
 fi
 if [[ ! -f "$PATCH" ]]; then
@@ -77,7 +79,7 @@ fi
 
 WANT="$MPV_COMMIT $(sha256sum "$PATCH" | cut -d' ' -f1)"
 if [[ "$FORCE" -eq 0 && -x "$PREFIX/bin/mpv" && -f "$STAMP" && "$(cat "$STAMP")" == "$WANT" ]]; then
-  log "Atrium mpv up to date: $PREFIX/bin/mpv ($MPV_TAG + overlay-hdr.patch)"
+  log "HDR mpv up to date: $PREFIX/bin/mpv ($MPV_TAG + overlay-hdr.patch)"
   exit 0
 fi
 

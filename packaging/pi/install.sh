@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Prepare a Raspberry Pi 5 (Raspberry Pi OS Trixie Lite) for rpimc. Runs ON
+# the Pi as the user rpimc runs as; tools/deploy.sh --install copies this
+# folder over and runs it. Idempotent: a second run changes nothing.
+#
+#   packaging/pi/install.sh [--dry-run] [--no-mpv] [--no-service]
+#
+#   --dry-run     print what would change, change nothing
+#   --no-mpv      skip building the HDR player (several minutes)
+#   --no-service  do not install the boot service
+#
+# What it does (plan.md story F0.3, F0.6):
+#   - apt packages for cage, Chromium, mpv, ffmpeg, PipeWire
+#   - the user in video, render and input; seatd running; lingering on, so
+#     PipeWire and cage's runtime dir exist with nobody logged in
+#   - CMA raised to 512 MB in config.txt (a 4K compositor runs out at 64)
+#   - the HDR player (mpv + Atrium's overlay-hdr.patch) in /opt/rpimc-mpv
+#   - /etc/systemd/system/rpimc.service, enabled at boot
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+dry=0
+mpv=1
+service=1
+for arg in "$@"; do
+  case $arg in
+    --dry-run) dry=1 ;;
+    --no-mpv) mpv=0 ;;
+    --no-service) service=0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) echo "install.sh: unknown argument $arg" >&2; exit 2 ;;
+  esac
+done
+if [[ $(id -u) -eq 0 ]]; then
+  echo "install.sh: run as the user rpimc runs as (it uses sudo where needed)" >&2
+  exit 2
+fi
+
+changed=0
+reboot=0
+log() { printf '== %s\n' "$*"; }
+# change "what" cmd...: runs cmd (or prints it in a dry run) and counts it.
+change() {
+  local what=$1
+  shift
+  changed=$((changed + 1))
+  if [[ $dry == 1 ]]; then
+    printf '   would %s\n' "$what"
+  else
+    printf '   %s\n' "$what"
+    "$@"
+  fi
+}
+
+user=$(id -un)
+uid=$(id -u)
+home=$HOME
+
+log "packages"
+packages=(cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse)
+missing=()
+for p in "${packages[@]}"; do
+  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")
+done
+if ((${#missing[@]})); then
+  change "install ${missing[*]}" sudo apt-get install -y --no-install-recommends "${missing[@]}"
+fi
+
+log "groups, seat and lingering"
+for g in video render input; do
+  id -nG "$user" | tr ' ' '\n' | grep -qx "$g" || { change "add $user to $g" sudo usermod -aG "$g" "$user"; reboot=1; }
+done
+systemctl is-enabled --quiet seatd.service 2>/dev/null || change "enable seatd" sudo systemctl enable --now seatd.service
+[[ -e /var/lib/systemd/linger/$user ]] || change "enable lingering for $user" sudo loginctl enable-linger "$user"
+
+log "display memory (CMA)"
+config=/boot/firmware/config.txt
+if grep -q '^dtoverlay=vc4-kms-v3d,cma-512' "$config"; then
+  :
+elif grep -q '^dtoverlay=vc4-kms-v3d$' "$config"; then
+  change "set cma-512 in $config (backup: $config.rpimc-backup)" \
+    sudo sh -c "cp '$config' '$config.rpimc-backup' && sed -i 's/^dtoverlay=vc4-kms-v3d$/dtoverlay=vc4-kms-v3d,cma-512/' '$config'"
+  reboot=1
+else
+  echo "   $config has an unexpected vc4-kms-v3d line; set cma-512 by hand:" >&2
+  grep -n 'vc4-kms-v3d' "$config" >&2 || true
+fi
+
+if [[ $mpv == 1 ]]; then
+  log "HDR player"
+  # mpv-build.sh checks its own stamp and says when it is up to date.
+  plan=$("$here/mpv-build.sh" --dry-run)
+  if ! grep -q "up to date" <<<"$plan"; then
+    changed=$((changed + 1))
+    if [[ $dry == 1 ]]; then
+      echo "   would build mpv + overlay-hdr.patch into /opt/rpimc-mpv (several minutes):"
+      sed 's/^/     /' <<<"$plan"
+    else
+      "$here/mpv-build.sh"
+    fi
+  fi
+fi
+
+if [[ $service == 1 ]]; then
+  log "boot service"
+  unit=/etc/systemd/system/rpimc.service
+  rendered=$(sed -e "s|@USER@|$user|g" -e "s|@UID@|$uid|g" -e "s|@HOME@|$home|g" "$here/rpimc.service")
+  if [[ ! -f $unit ]] || [[ "$(cat "$unit")" != "$rendered" ]]; then
+    change "write $unit" sudo sh -c "printf '%s\n' \"\$1\" > '$unit' && systemctl daemon-reload" _ "$rendered"
+  fi
+  systemctl is-enabled --quiet rpimc.service 2>/dev/null || change "enable rpimc.service at boot" sudo systemctl enable rpimc.service
+fi
+
+echo
+if [[ $changed == 0 ]]; then
+  echo "nothing to change"
+elif [[ $dry == 1 ]]; then
+  echo "$changed change(s) pending (dry run)"
+else
+  echo "$changed change(s) made"
+fi
+if [[ $reboot == 1 ]]; then
+  echo "reboot to apply the group and CMA changes"
+fi

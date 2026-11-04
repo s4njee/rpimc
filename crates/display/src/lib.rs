@@ -11,5 +11,5 @@ mod drm_master;
 mod supervisor;
 
 pub use cage::CageConfig;
-pub use drm_master::{card_for_connector, display_free, wait_display_free};
+pub use drm_master::{card_for_connector, display_free, set_max_bpc, wait_display_free};
 pub use supervisor::{DisplayMode, Supervisor};

@@ -22,11 +22,11 @@ scale = 2
 # path = "/mnt/media/Movies"
 # kind = "movies"
 
-# HDR goes through the handoff to Atrium's patched mpv (packaging/pi/mpv-build.sh).
-# Without this section HDR plays inside cage, not tone-mapped.
-# [player.hdr]
-# mpv = "/opt/mpv-dev/bin/mpv"
-# args = ["--vo=gpu", "--gpu-context=drm", "--hwdec=drm", "--gpu-hwdec-interop=drmprime-overlay",
-#         "--drm-drmprime-video-plane=primary", "--drm-draw-plane=overlay",
-#         "--drm-connector=HDMI-A-1", "--drm-mode={mode}", "--ao=pipewire"]
-# pre = [["sudo", "-n", "/home/sanjee/rpimc-spike/scripts/set-max-bpc.sh", "HDMI-A-1", "12"]]
+# HDR goes through the handoff to Atrium's patched mpv, built into
+# /opt/rpimc-mpv by packaging/pi/install.sh. rpimc raises the connector's
+# max bpc to 12 itself once cage has let go of the display.
+[player.hdr]
+mpv = "/opt/rpimc-mpv/bin/mpv"
+args = ["--vo=gpu", "--gpu-context=drm", "--hwdec=drm", "--gpu-hwdec-interop=drmprime-overlay",
+        "--drm-drmprime-video-plane=primary", "--drm-draw-plane=overlay",
+        "--drm-connector=HDMI-A-1", "--drm-mode={mode}", "--ao=pipewire"]

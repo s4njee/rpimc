@@ -59,8 +59,7 @@ systemd (rpimc.service, user sanjee, after network-online + seatd)
      ├─ cage -d -s                       UI owner; restarted around HDR playback
      │   ├─ chromium --kiosk http://127.0.0.1:8787/
      │   └─ mpv --vo=dmabuf-wayland      SDR playback, a window above Chromium
-     ├─ /opt/rpimc-mpv/bin/mpv           HDR playback on KMS while cage is down
-     └─ sudo rpimc-display-helper        root: set connector "max bpc"
+     └─ /opt/rpimc-mpv/bin/mpv           HDR playback on KMS while cage is down
 ```
 
 - **The backend owns policy; the browser is a view.** Library, playback
@@ -85,10 +84,9 @@ rpimc/
     display/                 cage supervisor, output modes, handoff
     server/                  axum routes, WebSocket events, static files, ts-rs exports
     rpimc/                   main binary: config, wiring, systemd notify
-    display-helper/          tiny root binary: set max bpc (drm crate)
   web/                       Vite + Solid + TS; src/nav, src/screens, src/theme
   design/                    Atrium handoff copy (tokens, screen specs)
-  packaging/pi/              install.sh, systemd units, sudoers, mpv-build.sh + overlay-hdr.patch
+  packaging/pi/              install.sh, systemd unit, config template, mpv-build.sh + overlay-hdr.patch
   tools/                     deploy.sh, make-fixtures.sh, bench.sh, record-fixtures (scraper HTTP)
   spike/                     kept as the measured reference
   plan.md
@@ -303,7 +301,7 @@ to run everything on my desktop so that I iterate without the Pi.*
 **F0.3 — Pi install script (M).** *As an owner I want one script to prepare a fresh Pi so that a reimage is cheap.*
 - [ ] Installs cage, seatd, chromium, mpv, ffmpeg, wlr-randr, pipewire; enables seatd and lingering.
 - [ ] Sets `cma-512` (with a backup and a reboot prompt) and builds Atrium's patched mpv into `/opt/rpimc-mpv`.
-- [ ] Installs `rpimc-display-helper` with a sudoers rule for that one binary.
+- [ ] ~~Installs `rpimc-display-helper` with a sudoers rule.~~ Not needed: with the display released, rpimc becomes DRM master on open and sets `max bpc` without root (found on neo, 2026-11-03).
 - [ ] Idempotent: a second run changes nothing.
 
 **F0.4 — Display supervisor (M).** *As the backend I want to own cage's lifecycle so that HDR can take the display.*
@@ -404,7 +402,7 @@ to run everything on my desktop so that I iterate without the Pi.*
 
 **P3.5 — HDR handoff (M).** *As a viewer I want HDR films shown in HDR.*
 - [ ] Routing per 5.1 from the stored probe.
-- [ ] Stop cage → `rpimc-display-helper max-bpc 12` → patched mpv with `--drm-mode` from the probe → restart cage → UI restores focus.
+- [ ] Stop cage → set `max bpc` 12 (no root needed once cage is gone) → patched mpv with `--drm-mode` from the probe → restart cage → UI restores focus.
 - [ ] Verified on neo: BT2020_RGB, 12-bit, matching rate in debugfs; 0 drops at 4K23.976 and 4K25; black gap ≤ 1.5 s each way.
 
 **P3.6 — Input during handoff (M).** *… so that the remote still works while the HDR film plays.*
@@ -533,6 +531,8 @@ Measured on neo (Pi 5, 4K TV, 4K output at scale 2):
 | 4K23.976 and 4K25 HDR10 via handoff | display released in 141–185 ms; BT2020_RGB, 12-bit, P030, TV at the clip's rate; plays to the end; cage back |
 | Cage killed while running | restarted after 1 s |
 
-Done: F0.1 (except CI, and `npm run dev` untested while the desktop's Node is broken), F0.2, F0.4, F0.5 (except `tools/bench.sh`), L1.1 (config only), L1.3 (movie names; episode and folder parsers come with M3), L1.4 (movies; no inotify yet, a 30-minute rescan instead), U4.1 (except A–Z jump and rating/genre, which need scrapers), P3.1 (4K60 HEVC verified; H.264 and VP9 in cage still to check on neo), P3.2. The HDR handoff from P3.5 works through the player already.
+Done: F0.1 (CI written but not yet run: no remote; `npm run dev` untested while the desktop's Node is broken), F0.2, F0.3 (`packaging/pi/install.sh`, idempotent, `--dry-run` checked on neo; not yet run for real), F0.4, F0.5, L1.1 (config only), L1.3 (movie names; episode and folder parsers come with M3), L1.4 (movies; no inotify yet, a 30-minute rescan instead), U4.1 (except A–Z jump and rating/genre, which need scrapers), P3.1 (4K60 HEVC verified; H.264 and VP9 in cage still to check on neo), P3.2. The HDR handoff from P3.5 works through the player, including `max bpc` 12 set by rpimc itself without root (BT2020_RGB, 12-bit, 4K@25 on neo).
 
-Left in M1: F0.3 (install script and `rpimc-display-helper`; HDR's `max bpc` step still uses the spike's script through `sudo -n`), F0.6 (installing the boot service needs the owner's go-ahead), `tools/bench.sh`, CI.
+`tools/bench.sh` on neo: 57.9 fps, p95 17.4 ms, p99 34 ms with 1,500 cards: PASS.
+
+Left in M1: F0.6 needs `tools/deploy.sh --install` run once on neo (it builds the HDR player into /opt/rpimc-mpv and installs and enables the boot service); then neo's config can point `[player.hdr] mpv` at /opt/rpimc-mpv, and the 20 s power-on budget can be measured.
