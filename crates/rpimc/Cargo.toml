@@ -13,6 +13,7 @@ rpimc-library.workspace = true
 rpimc-player.workspace = true
 rpimc-scrape.workspace = true
 rpimc-server.workspace = true
+rpimc-shares.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

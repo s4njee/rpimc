@@ -15,6 +15,11 @@ connector = "HDMI-A-1"
 output_mode = "3840x2160@60"
 scale = 2
 
+[shares]
+# Find NFS/SMB servers by zeroconf and mount their movies, tv and anime
+# shares read-only under /media/rpimc (the helper is set up by install.sh).
+discover = true
+
 [library]
 # Each folder is one kind. Shows and anime scanning arrive in M3.
 # [[library.sources]]

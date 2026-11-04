@@ -118,6 +118,11 @@ const MIGRATIONS: &[&str] = &[
     );
     INSERT INTO scrape_job (movie_id, provider) SELECT id, 'tmdb' FROM movie;
     "#,
+    // 3: sources found by zeroconf beside configured ones (plan.md L1.2).
+    r#"
+    ALTER TABLE source ADD COLUMN origin TEXT NOT NULL DEFAULT 'config' CHECK (origin IN ('config', 'zeroconf'));
+    ALTER TABLE source ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+    "#,
 ];
 
 pub(crate) struct Db(Mutex<Connection>);

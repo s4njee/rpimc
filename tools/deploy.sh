@@ -27,7 +27,7 @@ cargo pi
 [[ $web == 1 ]] && tools/web-build.sh
 
 ssh "$host" 'mkdir -p rpimc/bin rpimc/web rpimc/packaging .config/rpimc'
-rsync -az target/aarch64-unknown-linux-gnu/release/rpimc "$host:rpimc/bin/"
+rsync -az target/aarch64-unknown-linux-gnu/release/{rpimc,rpimc-mount} "$host:rpimc/bin/"
 rsync -az --delete web/dist/ "$host:rpimc/web/"
 rsync -az --delete packaging/pi/ "$host:rpimc/packaging/pi/"
 

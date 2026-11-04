@@ -94,6 +94,16 @@ fn tokens(text: &str) -> Vec<&str> {
     text.split(is_separator).filter(|t| !t.is_empty()).collect()
 }
 
+/// A release tag, including resolutions written any way ("2160p", "1080P").
+fn is_release_tag(token: &str) -> bool {
+    let t = token.to_lowercase();
+    if RELEASE_TAGS.contains(&t.as_str()) {
+        return true;
+    }
+    t.strip_suffix('p')
+        .is_some_and(|n| matches!(n.len(), 3 | 4) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn year_token(token: &str) -> Option<u16> {
     if token.len() != 4 || !token.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -144,15 +154,16 @@ pub fn parse_movie_name(stem: &str) -> ParsedName {
             year = year_token(raw[at]).unwrap_or(year);
             raw[..at].to_vec()
         }
+        // Yearless: the title ends at the first release tag
+        // ("Ad.Astra.2160p.UHD.BluRay.x265-DON"), which also drops a group
+        // name after the tags; Atrium only trimmed trailing tags.
         None => {
-            let mut t = raw.clone();
-            while t
-                .last()
-                .is_some_and(|l| RELEASE_TAGS.contains(&l.to_lowercase().as_str()))
-            {
-                t.pop();
-            }
-            t
+            let first_tag = raw
+                .iter()
+                .skip(1)
+                .position(|t| is_release_tag(t))
+                .map(|i| i + 1);
+            raw[..first_tag.unwrap_or(raw.len())].to_vec()
         }
     };
     if title.is_empty() {
@@ -175,7 +186,8 @@ pub fn should_ignore(path: &Path) -> bool {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     if tokens(&stem.to_lowercase())
         .iter()
-        .any(|t| JUNK.contains(t))
+        // "!Sample" or "(sample)" is still a sample.
+        .any(|t| JUNK.contains(&t.trim_matches(|c: char| !c.is_alphanumeric())))
     {
         return true;
     }
@@ -293,6 +305,16 @@ mod tests {
             ("Arrival (2016) [1080p]", parsed("Arrival", 2016)),
             ("1917 (2019)", parsed("1917", 2019)),
             ("Heat.1995.REMUX.2160p", parsed("Heat", 1995)),
+            // From a real library (freya's movies share):
+            (
+                "Ad Astra 2160p UHD BluRay TrueHD 7.1 HDR x265-DON",
+                parsed("Ad Astra", 0),
+            ),
+            (
+                "Dog Day Afternoon 1080p BluRay DD1.0 x264 L4.1-CtrlHD",
+                parsed("Dog Day Afternoon", 0),
+            ),
+            ("2160p Some Film", parsed("2160p Some Film", 0)),
         ];
         for (stem, want) in cases {
             assert_eq!(parse_movie_name(stem), want, "{stem}");
@@ -308,6 +330,7 @@ mod tests {
             "/m/extras/clip.mkv",
             "/m/Trailers/teaser.mkv",
             "/m/.hidden.mkv",
+            "/m/Film/!Sample.mkv",
         ] {
             assert!(should_ignore(Path::new(path)), "{path}");
         }

@@ -1,6 +1,7 @@
 mod config;
 mod library_task;
 mod scrape_task;
+mod shares_task;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -152,9 +153,19 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
     );
 
     let (rescan, rescan_rx) = mpsc::channel(1);
+    if config.shares.discover {
+        tokio::spawn(
+            shares_task::SharesTask {
+                library: library.clone(),
+                rescan: rescan.clone(),
+                every: Duration::from_secs(config.shares.every_minutes.max(1) * 60),
+                helper: config.shares.helper.clone(),
+            }
+            .run(),
+        );
+    }
     tokio::spawn(library_task::run(library_task::Task {
         library: library.clone(),
-        sources,
         events: events.clone(),
         rescan: rescan_rx,
         every: Duration::from_secs(config.library.rescan_minutes.max(1) * 60),

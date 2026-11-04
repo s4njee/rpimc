@@ -27,6 +27,7 @@ rpimc-library = { path = "crates/library" }
 rpimc-player = { path = "crates/player" }
 rpimc-scrape = { path = "crates/scrape" }
 rpimc-server = { path = "crates/server" }
+rpimc-shares = { path = "crates/shares" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

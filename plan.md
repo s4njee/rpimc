@@ -571,3 +571,33 @@ On neo: deployed; the database migrated to v2 with its films queued.
 Left in M2: a TMDB key in `~/.config/rpimc/secrets.toml` (and optionally
 OMDb), then recording the fixtures, checking the corpus bar, matching a real
 library on neo, and scheduling the weekly art sweep.
+
+### L1.2 network sources with zeroconf — 2026-11-03 (brought forward from M5)
+
+- `crates/shares`: finds servers by DNS-SD (`avahi-browse`, `_nfs._tcp` and
+  `_smb._tcp`), asks each for NFS exports (`showmount`, plus `path=` from NFS
+  adverts) and SMB shares (`smbclient -L`). Shares named movies/films,
+  tv/shows/series or anime become sources; NFS wins over SMB on the same host.
+- `rpimc-mount`: root helper (sudoers rule for that binary only) that checks
+  its arguments, derives `/media/rpimc/<host>/<share>` itself and mounts
+  read-only, nosuid/nodev/noexec, soft NFS.
+- Schema v3: sources have an origin (config or zeroconf) and an enabled flag;
+  a zeroconf source is only scanned while it is a mount point, so a failed
+  mount never marks a library missing.
+- Scanner: zero-length files are skipped; yearless names end at their first
+  release tag.
+- `packaging/server/advertise-nfs.sh`: optional, publishes a server's NFS
+  exports as `_nfs._tcp` services (run with sudo on the server).
+
+On neo against freya: 16 shares found, movies/tv/anime mounted over NFS 4.2;
+1,050 files in movies scanned in about 12 s; 954 films, 929 with a year.
+freya has 2,664 zero-length video files (39 movies, 518 anime, 2,107 tv),
+now ignored. tv and anime wait for M3's scanner.
+
+Installed on neo by install.sh: /usr/local/libexec/rpimc-mount (root,
+0755) and /etc/sudoers.d/rpimc-mount (0440, that binary only); after
+unmounting everything, rpimc remounted all three through it and the rescan
+found every film (missing 0). The helper refuses paths outside /media/rpimc.
+
+Not done: SMB with a password (guest only so far); a Settings screen listing
+discovered shares.

@@ -76,6 +76,11 @@ fn walk(root: &Path, mut progress: impl FnMut(u32)) -> Result<Vec<Found>> {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
+        // Zero-length files (placeholders, interrupted copies) cannot play:
+        // they are not films. One emptied later counts as gone.
+        if meta.len() == 0 {
+            continue;
+        }
         let mtime = meta
             .modified()
             .ok()

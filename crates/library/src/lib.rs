@@ -62,6 +62,9 @@ pub struct Source {
     pub name: String,
     pub path: String,
     pub kind: SourceKind,
+    /// "config" (config.toml) or "zeroconf" (a share found on the network,
+    /// mounted by rpimc: scanned only while actually mounted).
+    pub origin: String,
 }
 
 /// One card in the Movies grid.
@@ -137,14 +140,20 @@ impl Library {
     /// names and kinds. Sources dropped from the config keep their rows
     /// (and play state) until removed explicitly.
     pub fn sync_sources(&self, sources: &[SourceConfig]) -> Result<Vec<Source>> {
-        let conn = self.db.lock();
+        let mut conn = self.db.lock();
+        let tx = conn.transaction()?;
+        // Configured sources gone from the config stop being scanned; their
+        // films and play state stay until removed explicitly.
+        tx.execute("UPDATE source SET enabled = 0 WHERE origin = 'config'", [])?;
         for s in sources {
-            conn.execute(
-                "INSERT INTO source (path, kind, name) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(path) DO UPDATE SET kind = excluded.kind, name = excluded.name",
+            tx.execute(
+                "INSERT INTO source (path, kind, name, origin, enabled) VALUES (?1, ?2, ?3, 'config', 1)
+                 ON CONFLICT(path) DO UPDATE SET kind = excluded.kind, name = excluded.name,
+                     origin = 'config', enabled = 1",
                 params![s.path.to_string_lossy(), s.kind.as_str(), s.name],
             )?;
         }
+        tx.commit()?;
         drop(conn);
         Ok(self
             .sources()?
@@ -153,9 +162,34 @@ impl Library {
             .collect())
     }
 
+    /// Records a share found and mounted by zeroconf discovery as a source.
+    /// A path the config already names stays a config source.
+    pub fn add_discovered_source(
+        &self,
+        name: &str,
+        path: &Path,
+        kind: SourceKind,
+    ) -> Result<Source> {
+        let path = path.to_string_lossy();
+        self.db.lock().execute(
+            "INSERT INTO source (path, kind, name, origin, enabled) VALUES (?1, ?2, ?3, 'zeroconf', 1)
+             ON CONFLICT(path) DO UPDATE SET enabled = 1,
+                 kind = CASE origin WHEN 'zeroconf' THEN excluded.kind ELSE kind END,
+                 name = CASE origin WHEN 'zeroconf' THEN excluded.name ELSE name END",
+            params![path, kind.as_str(), name],
+        )?;
+        self.sources()?
+            .into_iter()
+            .find(|s| s.path == path)
+            .context("source vanished after insert")
+    }
+
+    /// Enabled sources: those in the config and those discovery found.
     pub fn sources(&self) -> Result<Vec<Source>> {
         let conn = self.db.lock();
-        let mut stmt = conn.prepare("SELECT id, name, path, kind FROM source ORDER BY name")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, path, kind, origin FROM source WHERE enabled = 1 ORDER BY name",
+        )?;
         let rows = stmt.query_map([], |r| {
             let kind: String = r.get(3)?;
             Ok(Source {
@@ -167,6 +201,7 @@ impl Library {
                     "anime" => SourceKind::Anime,
                     _ => SourceKind::Movies,
                 },
+                origin: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -176,6 +211,11 @@ impl Library {
     pub fn scan(&self, source: &Source, progress: impl FnMut(u32)) -> Result<ScanStats> {
         if source.kind != SourceKind::Movies {
             bail!("scanning {:?} sources arrives with M3", source.kind);
+        }
+        // An unmounted share leaves an empty folder: scanning it would mark
+        // every film missing. Discovered shares must be mount points.
+        if source.origin == "zeroconf" && !is_mount_point(Path::new(&source.path)) {
+            bail!("{} is not mounted", source.path);
         }
         let mut conn = self.db.lock();
         let tx = conn.transaction()?;
@@ -430,6 +470,19 @@ impl Library {
         }
         Ok((removed, bytes))
     }
+}
+
+/// True when `path` is the root of a mounted filesystem (its device differs
+/// from its parent's).
+pub fn is_mount_point(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(own), Some(Ok(parent))) = (
+        std::fs::metadata(path),
+        path.parent().map(std::fs::metadata),
+    ) else {
+        return false;
+    };
+    own.dev() != parent.dev()
 }
 
 #[cfg(test)]

@@ -1518,6 +1518,7 @@ dependencies = [
  "rpimc-player",
  "rpimc-scrape",
  "rpimc-server",
+ "rpimc-shares",
  "serde",
  "serde_json",
  "tokio",
@@ -1551,6 +1552,14 @@ dependencies = [
  "tracing",
  "ts-rs",
  "walkdir",
+]
+
+[[package]]
+name = "rpimc-mount"
+version = "0.1.0"
+dependencies = [
+ "rpimc-shares",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -1598,6 +1607,17 @@ dependencies = [
  "tokio",
  "tower",
  "tower-http",
+ "tracing",
+ "ts-rs",
+]
+
+[[package]]
+name = "rpimc-shares"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tokio",
  "tracing",
  "ts-rs",
 ]

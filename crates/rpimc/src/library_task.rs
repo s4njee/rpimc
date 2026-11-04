@@ -12,7 +12,6 @@ use tracing::{info, warn};
 
 pub struct Task {
     pub library: Arc<Library>,
-    pub sources: Vec<Source>,
     pub events: broadcast::Sender<Event>,
     pub rescan: mpsc::Receiver<()>,
     pub every: Duration,
@@ -24,7 +23,14 @@ pub struct Task {
 
 pub async fn run(mut task: Task) {
     loop {
-        for source in task.sources.iter().filter(|s| s.kind == SourceKind::Movies) {
+        // Read each pass: discovery adds shares while rpimc runs.
+        let lib = task.library.clone();
+        let sources = tokio::task::spawn_blocking(move || lib.sources())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        for source in sources.iter().filter(|s| s.kind == SourceKind::Movies) {
             scan(&task, source).await;
         }
         task.scrape_wake.notify_one();

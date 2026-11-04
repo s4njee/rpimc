@@ -63,6 +63,7 @@ fn scans_films_and_skips_junk() {
     touch(&m.join("Arrival (2016)/Arrival-trailer.mkv"), b"c");
     touch(&m.join("Heat (1995)/extras/behind.mkv"), b"d");
     touch(&m.join("notes.txt"), b"e");
+    touch(&m.join("Placeholder (2001).mkv"), b"");
     let stats = f.scan();
     assert_eq!((stats.files, stats.new, stats.movies), (2, 2, 2));
     assert_eq!(
@@ -410,4 +411,46 @@ fn provider_art_shows_unless_local_art_exists_and_sweeps_keep_it() {
     let (removed, _) = f.lib.sweep_art().unwrap();
     assert_eq!(removed, 1);
     assert!(poster.exists() && card.exists() && !orphan.exists());
+}
+
+#[test]
+fn discovered_sources_must_be_mounted_and_config_wins() {
+    let f = fixture("discovered");
+    let share = f.root.join("share");
+    fs::create_dir_all(&share).unwrap();
+    touch(&share.join("Ran (1985).mkv"), b"r");
+    let source = f
+        .lib
+        .add_discovered_source("movies on freya", &share, SourceKind::Movies)
+        .unwrap();
+    assert_eq!(source.origin, "zeroconf");
+    // A plain folder is not a mount point: nothing is scanned, nothing marked.
+    let err = f.lib.scan(&source, |_| {}).unwrap_err();
+    assert!(err.to_string().contains("not mounted"));
+
+    // Discovery never takes over a configured source.
+    let again = f
+        .lib
+        .add_discovered_source("other", Path::new(&f.source.path), SourceKind::Shows)
+        .unwrap();
+    assert_eq!(
+        (again.origin.as_str(), again.kind, again.name.as_str()),
+        ("config", SourceKind::Movies, "Films")
+    );
+}
+
+#[test]
+fn sources_dropped_from_the_config_stop_being_scanned() {
+    let f = fixture("dropped");
+    assert_eq!(f.lib.sources().unwrap().len(), 1);
+    f.lib.sync_sources(&[]).unwrap();
+    assert!(f.lib.sources().unwrap().is_empty());
+}
+
+#[test]
+fn mount_points_are_detected() {
+    assert!(is_mount_point(Path::new("/proc")));
+    assert!(!is_mount_point(
+        &std::env::temp_dir().join("rpimc-not-a-mount")
+    ));
 }

@@ -17,6 +17,28 @@ pub struct Config {
     pub library: LibraryConfig,
     pub player: PlayerConfig,
     pub scrape: ScrapeConfig,
+    pub shares: SharesConfig,
+}
+
+/// Network shares found by zeroconf (plan.md L1.2).
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SharesConfig {
+    /// Find NFS/SMB servers by zeroconf and mount their library shares.
+    pub discover: bool,
+    pub every_minutes: u64,
+    /// The root mount helper, run through `sudo -n`.
+    pub helper: PathBuf,
+}
+
+impl Default for SharesConfig {
+    fn default() -> Self {
+        Self {
+            discover: false,
+            every_minutes: 5,
+            helper: PathBuf::from("/usr/local/libexec/rpimc-mount"),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

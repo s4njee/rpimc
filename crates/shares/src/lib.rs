@@ -1,0 +1,175 @@
+//! Network shares found by zeroconf (plan.md L1.2).
+//!
+//! Servers are found through mDNS/DNS-SD (`avahi-browse`): any host
+//! advertising `_nfs._tcp` or `_smb._tcp`. Each one is then asked for its
+//! NFS exports (`showmount`, plus paths an `_nfs._tcp` advert names) and SMB
+//! shares (`smbclient -L`). Shares named like a library folder become
+//! sources; mounting is done by the root helper `rpimc-mount`, which applies
+//! the same checks as this crate (see [`check`]).
+
+pub mod check;
+pub mod discover;
+
+use serde::Serialize;
+use ts_rs::TS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum Protocol {
+    Nfs,
+    Smb,
+}
+
+impl Protocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Nfs => "nfs",
+            Self::Smb => "smb",
+        }
+    }
+}
+
+/// What a share holds, guessed from its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum Kind {
+    Movies,
+    Shows,
+    Anime,
+}
+
+/// One export or share on one server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct Share {
+    /// The server's mDNS name, e.g. "freya.local".
+    pub host: String,
+    pub protocol: Protocol,
+    /// The NFS export path ("/mnt/raid6/movies") or SMB share name ("tmp").
+    pub remote: String,
+    /// The name the share goes by: the export's last path component or the
+    /// SMB share name.
+    pub name: String,
+}
+
+impl Share {
+    pub fn new(host: &str, protocol: Protocol, remote: &str) -> Self {
+        let name = match protocol {
+            Protocol::Nfs => remote
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(remote),
+            Protocol::Smb => remote,
+        };
+        Self {
+            host: host.to_owned(),
+            protocol,
+            remote: remote.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    /// Where `rpimc-mount` mounts it (the helper computes the same).
+    pub fn mount_point(&self) -> String {
+        check::mount_point(&self.host, &self.name)
+    }
+
+    pub fn kind(&self) -> Option<Kind> {
+        guess_kind(&self.name)
+    }
+}
+
+/// A share's kind from its name: the folder names libraries use.
+pub fn guess_kind(name: &str) -> Option<Kind> {
+    let n = name.to_lowercase().replace(['_', '-', '.'], " ");
+    match n.trim() {
+        "movies" | "movie" | "films" | "film" => Some(Kind::Movies),
+        "tv" | "tv shows" | "tvshows" | "shows" | "series" => Some(Kind::Shows),
+        "anime" => Some(Kind::Anime),
+        _ => None,
+    }
+}
+
+/// The shares to use: those whose names give a kind, NFS preferred over an
+/// SMB share of the same name on the same host (faster on Linux, no
+/// password), each name once per host.
+pub fn choose(shares: &[Share]) -> Vec<(Share, Kind)> {
+    let mut chosen: Vec<(Share, Kind)> = Vec::new();
+    let mut ordered: Vec<&Share> = shares.iter().collect();
+    ordered.sort_by_key(|s| {
+        (
+            s.host.clone(),
+            s.protocol != Protocol::Nfs,
+            s.name.to_lowercase(),
+        )
+    });
+    for share in ordered {
+        let Some(kind) = share.kind() else { continue };
+        let taken = chosen
+            .iter()
+            .any(|(c, _)| c.host == share.host && c.mount_point() == share.mount_point());
+        if !taken {
+            chosen.push((share.clone(), kind));
+        }
+    }
+    chosen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_from_names() {
+        assert_eq!(guess_kind("movies"), Some(Kind::Movies));
+        assert_eq!(guess_kind("Films"), Some(Kind::Movies));
+        assert_eq!(guess_kind("TV_Shows"), Some(Kind::Shows));
+        assert_eq!(guess_kind("tv"), Some(Kind::Shows));
+        assert_eq!(guess_kind("anime"), Some(Kind::Anime));
+        for none in ["raid6", "backup", "tmp", "music", "movies-old"] {
+            assert_eq!(guess_kind(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn names_come_from_the_export_path() {
+        assert_eq!(
+            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/movies/").name,
+            "movies"
+        );
+        assert_eq!(
+            Share::new("freya.local", Protocol::Smb, "Movies").name,
+            "Movies"
+        );
+    }
+
+    #[test]
+    fn library_shares_are_chosen_and_nfs_wins() {
+        let shares = [
+            Share::new("freya.local", Protocol::Smb, "movies"),
+            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6"),
+            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/movies"),
+            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/tv"),
+            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/anime"),
+            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/backup"),
+            Share::new("freya.local", Protocol::Smb, "tmp"),
+            Share::new("nas.local", Protocol::Smb, "Films"),
+        ];
+        let chosen: Vec<(String, Protocol, Kind)> = choose(&shares)
+            .into_iter()
+            .map(|(s, k)| (format!("{}:{}", s.host, s.name), s.protocol, k))
+            .collect();
+        assert_eq!(
+            chosen,
+            [
+                ("freya.local:anime".into(), Protocol::Nfs, Kind::Anime),
+                ("freya.local:movies".into(), Protocol::Nfs, Kind::Movies),
+                ("freya.local:tv".into(), Protocol::Nfs, Kind::Shows),
+                ("nas.local:Films".into(), Protocol::Smb, Kind::Movies),
+            ]
+        );
+    }
+}

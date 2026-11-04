@@ -15,6 +15,8 @@
 #     PipeWire and cage's runtime dir exist with nobody logged in
 #   - CMA raised to 512 MB in config.txt (a 4K compositor runs out at 64)
 #   - the HDR player (mpv + Atrium's overlay-hdr.patch) in /opt/rpimc-mpv
+#   - NFS/SMB clients and the share mount helper, with a sudoers rule for
+#     that one binary (plan.md L1.2)
 #   - /etc/systemd/system/rpimc.service, enabled at boot
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -52,12 +54,25 @@ change() {
   fi
 }
 
+# install_sudoers RULE FILE: checks the rule with visudo before it can take
+# effect, then installs it root-owned and read-only.
+install_sudoers() {
+  local tmp rc
+  tmp=$(mktemp)
+  printf '%s\n' "$1" > "$tmp"
+  sudo visudo -cf "$tmp" >/dev/null && sudo install -o root -g root -m 0440 "$tmp" "$2"
+  rc=$?
+  rm -f "$tmp"
+  return $rc
+}
+
 user=$(id -un)
 uid=$(id -u)
 home=$HOME
 
 log "packages"
-packages=(cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse)
+packages=(cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse
+  nfs-common cifs-utils smbclient avahi-utils)
 missing=()
 for p in "${packages[@]}"; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")
@@ -99,6 +114,24 @@ if [[ $mpv == 1 ]]; then
       "$here/mpv-build.sh"
     fi
   fi
+fi
+
+log "share mount helper"
+helper_src="$home/rpimc/bin/rpimc-mount"
+helper=/usr/local/libexec/rpimc-mount
+if [[ -f $helper_src ]]; then
+  if ! cmp -s "$helper_src" "$helper" 2>/dev/null; then
+    change "install $helper (root-owned)" sudo install -D -o root -g root -m 0755 "$helper_src" "$helper"
+  fi
+  # The rpimc user may run the helper as root, and nothing else; the helper
+  # checks its own arguments.
+  rule="$user ALL=(root) NOPASSWD: $helper"
+  sudoers=/etc/sudoers.d/rpimc-mount
+  if [[ "$(sudo cat "$sudoers" 2>/dev/null)" != "$rule" ]]; then
+    change "write $sudoers" install_sudoers "$rule" "$sudoers"
+  fi
+else
+  echo "   $helper_src missing: run tools/deploy.sh first"
 fi
 
 if [[ $service == 1 ]]; then

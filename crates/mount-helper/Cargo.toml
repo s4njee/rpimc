@@ -1,0 +1,12 @@
+[package]
+name = "rpimc-mount"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rpimc-shares.workspace = true
+rustix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true
