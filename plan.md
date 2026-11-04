@@ -633,8 +633,48 @@ On neo against freya: tv 8,213 files → 56 series, 7,540 episodes in about
 episodes in about 3.2 s (7.5% unnumbered after the second rules pass:
 films and extras inside series folders).
 
-Left in M3: S2.4 TMDB TV, S2.5 AniList, S2.6 anime episode mapping, series
-fix-match; collection folders ("Mobile Suit Gundam Complete Collection",
+Series scrapers (schema v6):
+
+- S2.5 AniList (no key): anime series are searched by folder title and
+  scored over romaji, English, native and synonyms; a tie inside one sequel
+  chain ("Love is War" / "Love is War?") goes to the first season. Sets the
+  title (English, else romaji), native title, plot, genres, status, start
+  date, format, score and next airing episode; the cover becomes the poster.
+  Banners are 1900×400 strips and blur as a 16:9 backdrop, so they are not
+  used. Airing series are re-queued hourly once their next episode has aired.
+- S2.4 TMDB TV: search by title and first-air year, then the series (ids,
+  certification, score, art) and only the seasons on disk; daily shows read
+  seasons newest first to place dated episodes, which gain their numbers.
+  TMDB's "Episode 5" placeholder names are dropped. Episode stills are only
+  recorded: `/api/episodes/{id}/still` downloads one the first time a row
+  shows it and caches a 320×180 copy.
+- Series jobs share the film runner's retry, backoff and key-refused
+  handling; `/api/series/{id}/refresh` queues one again. The art sweep now
+  keeps series art and stills.
+- UI: an anime Films filter (AniList format MOVIE; one-file films say
+  "Film"), certification, score and status on the series page, a "Next:
+  Episode 13 · Sat 8 Nov" pill with the genres, stills and TMDB runtimes in
+  the episode rows.
+- Fixed in passing: scene-style dated names (`Show.2024.03.05.Guest`) were
+  read as S01E05 (name rules v2 re-places them).
+
+On neo, AniList matched 106 of the 121 anime folders (88%) in about five
+minutes at its 2.5 s pace, with no wrong matches found on review. Three rules
+came from that run: a tie inside one sequel chain goes to the first season,
+followed through entries that do not tie (Gintama, Kaguya-sama, Cells at
+Work); a folder of more than three episodes never matches a film (Little
+Witch Academia S01 had matched the 2013 short); and "English - Romaji"
+folders match when both halves are titles of one entry, searching the first
+half when AniList finds nothing for the whole (Erased, Patema Inverted). The
+15 left are collections (Studio Ghibli, Tenchi Muyo complete), folders that
+combine two names or add qualifiers (Railgun T, Jujutsu Kaisen 0 The Movie),
+short names for longer titles (Mushoku Tensei, Hetalia), and a test folder:
+work for fix-match. Two folders of one show (ERASED) are two series until
+series merge by provider id, as films do.
+
+Left in M3: TMDB TV against the real library (needs the key), S2.6 anime
+episode mapping (absolute numbers across the sequel chain, TMDB episode
+titles for anime), series fix-match; collection folders ("Mobile Suit Gundam Complete Collection",
 "Studio Ghibli") merge into one series until matched or split by
 series.json; anime films (Akira) show as one-episode series until AniList
 says they are films.

@@ -1,8 +1,10 @@
 //! Content scrapers (plan.md section 4): providers behind a common HTTP
 //! trait, with rate limits, credential redaction and recorded fixtures.
 
+pub mod anilist;
 pub mod error;
 pub mod http;
+pub mod image;
 pub mod limit;
 pub mod nfo;
 pub mod omdb;

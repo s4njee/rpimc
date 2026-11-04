@@ -21,12 +21,16 @@ pub const HERO_H: u32 = 1080;
 /// Logos are drawn at most this large over the hero.
 pub const LOGO_W: u32 = 900;
 pub const LOGO_H: u32 = 320;
+/// Episode stills fill the row's 16:9 thumbnail (133px tall) with room to spare.
+pub const STILL_W: u32 = 320;
+pub const STILL_H: u32 = 180;
 
 #[derive(Clone, Copy)]
 enum Kind {
     Card,
     Hero,
     Logo,
+    Still,
 }
 
 impl Kind {
@@ -35,6 +39,7 @@ impl Kind {
             Self::Card => "card",
             Self::Hero => "hero",
             Self::Logo => "logo",
+            Self::Still => "still",
         }
     }
     fn ext(self) -> &'static str {
@@ -64,7 +69,7 @@ fn name(kind: Kind, src: &Path) -> Result<String> {
 
 /// Cache file names every derivative of `src` would have (for sweeping).
 pub fn derived_names(src: &Path) -> Vec<String> {
-    [Kind::Card, Kind::Hero, Kind::Logo]
+    [Kind::Card, Kind::Hero, Kind::Logo, Kind::Still]
         .into_iter()
         .filter_map(|k| name(k, src).ok())
         .collect()
@@ -86,6 +91,10 @@ fn derive(kind: Kind, src: &Path, cache_dir: &Path) -> Result<PathBuf> {
             .save_with_format(&tmp, ImageFormat::Jpeg)?,
         Kind::Hero => img
             .resize_to_fill(HERO_W, HERO_H, FilterType::Triangle)
+            .to_rgb8()
+            .save_with_format(&tmp, ImageFormat::Jpeg)?,
+        Kind::Still => img
+            .resize_to_fill(STILL_W, STILL_H, FilterType::Triangle)
             .to_rgb8()
             .save_with_format(&tmp, ImageFormat::Jpeg)?,
         // Keep transparency; never enlarge.
@@ -112,4 +121,8 @@ pub fn hero(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
 
 pub fn logo(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
     derive(Kind::Logo, src, cache_dir)
+}
+
+pub fn still(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    derive(Kind::Still, src, cache_dir)
 }

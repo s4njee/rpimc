@@ -33,6 +33,8 @@ pub struct SeriesCard {
     pub added_at: i64,
     pub has_poster: bool,
     pub match_state: String,
+    /// AniList's format (TV, MOVIE, OVA…), for the anime Films filter.
+    pub format: Option<String>,
     /// Episodes with a file present.
     pub episodes: u32,
     pub unwatched: u32,
@@ -52,7 +54,9 @@ pub struct EpisodeEntry {
     pub title: Option<String>,
     pub overview: Option<String>,
     pub air_date: Option<String>,
+    /// A still is downloaded or can be (fetched when first shown).
     pub has_still: bool,
+    pub runtime_min: Option<u32>,
     pub duration_s: Option<f64>,
     pub position_s: f64,
     pub watched: bool,
@@ -78,6 +82,13 @@ pub struct SeriesDetail {
     pub genres: Vec<String>,
     pub status: Option<String>,
     pub first_air_date: Option<String>,
+    pub certification: Option<String>,
+    /// 0–10.
+    pub score: Option<f64>,
+    /// The next episode to air and when (Unix seconds), for airing shows.
+    pub next_episode: Option<u32>,
+    #[ts(type = "number | null")]
+    pub next_airing_at: Option<i64>,
     #[ts(type = "number | null")]
     pub tmdb_id: Option<i64>,
     #[ts(type = "number | null")]
@@ -92,7 +103,7 @@ pub struct SeriesDetail {
 }
 
 const CARD_COLUMNS: &str = "s.id, s.title, s.sort_title, s.year, s.added_at,
-    COALESCE(s.poster, s.provider_poster) IS NOT NULL, s.match_state,
+    COALESCE(s.poster, s.provider_poster) IS NOT NULL, s.match_state, s.format,
     (SELECT COUNT(DISTINCT e.id) FROM episode e JOIN file f ON f.episode_id = e.id
        WHERE e.series_id = s.id AND f.missing = 0),
     (SELECT COUNT(DISTINCT e.id) FROM episode e JOIN file f ON f.episode_id = e.id
@@ -110,9 +121,10 @@ fn card_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<SeriesCard> {
         added_at: r.get(4)?,
         has_poster: r.get(5)?,
         match_state: r.get(6)?,
-        episodes: r.get(7)?,
-        unwatched: r.get(8)?,
-        last_played: r.get(9)?,
+        format: r.get(7)?,
+        episodes: r.get(8)?,
+        unwatched: r.get(9)?,
+        last_played: r.get(10)?,
     })
 }
 
@@ -146,27 +158,41 @@ impl Library {
         else {
             return Ok(None);
         };
-        #[allow(clippy::type_complexity)]
-        let (kind, original_title, overview, genres, status, first_air_date, tmdb_id, anilist_id, has_backdrop, has_logo): (
-            String,
-            Option<String>,
-            Option<String>,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<i64>,
-            Option<i64>,
-            bool,
-            bool,
-        ) = conn.query_row(
-            "SELECT kind, original_title, overview, genres, status, first_air_date, tmdb_id, anilist_id,
+        let mut detail = conn.query_row(
+            "SELECT kind, original_title, overview, genres, status, first_air_date, certification, score,
+                    next_episode, next_airing_at, tmdb_id, anilist_id,
                     COALESCE(fanart, provider_backdrop) IS NOT NULL, logo IS NOT NULL
              FROM series WHERE id = ?1",
             [series_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+            |r| {
+                Ok(SeriesDetail {
+                    card: card.clone(),
+                    kind: if r.get::<_, String>(0)? == "anime" {
+                        SourceKind::Anime
+                    } else {
+                        SourceKind::Shows
+                    },
+                    original_title: r.get(1)?,
+                    overview: r.get(2)?,
+                    genres: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                    status: r.get(4)?,
+                    first_air_date: r.get(5)?,
+                    certification: r.get(6)?,
+                    score: r.get(7)?,
+                    next_episode: r.get(8)?,
+                    next_airing_at: r.get(9)?,
+                    tmdb_id: r.get(10)?,
+                    anilist_id: r.get(11)?,
+                    has_backdrop: r.get(12)?,
+                    has_logo: r.get(13)?,
+                    seasons: Vec::new(),
+                    next_up: None,
+                })
+            },
         )?;
         let mut stmt = conn.prepare(&format!(
-            "SELECT e.id, e.season, e.episode, e.episode_end, e.title, e.overview, e.air_date, e.still IS NOT NULL,
+            "SELECT e.id, e.season, e.episode, e.episode_end, e.title, e.overview, e.air_date,
+                    e.still IS NOT NULL OR e.still_url IS NOT NULL, e.runtime_min,
                     (SELECT MAX(f.duration_s) FROM file f WHERE f.episode_id = e.id AND f.missing = 0),
                     COALESCE(p.position_s, 0), COALESCE(p.watched, 0),
                     (SELECT f.height FROM file f WHERE f.episode_id = e.id AND f.missing = 0 ORDER BY f.height DESC NULLS LAST LIMIT 1),
@@ -186,44 +212,26 @@ impl Library {
                     overview: r.get(5)?,
                     air_date: r.get(6)?,
                     has_still: r.get(7)?,
-                    duration_s: r.get(8)?,
-                    position_s: r.get(9)?,
-                    watched: r.get(10)?,
-                    height: r.get(11)?,
-                    hdr: r.get(12)?,
+                    runtime_min: r.get(8)?,
+                    duration_s: r.get(9)?,
+                    position_s: r.get(10)?,
+                    watched: r.get(11)?,
+                    height: r.get(12)?,
+                    hdr: r.get(13)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let next_up = next_up(&episodes);
-        let mut seasons: Vec<SeasonEntry> = Vec::new();
+        detail.next_up = next_up(&episodes);
         for e in episodes {
-            match seasons.last_mut() {
+            match detail.seasons.last_mut() {
                 Some(s) if s.season == e.season => s.episodes.push(e),
-                _ => seasons.push(SeasonEntry {
+                _ => detail.seasons.push(SeasonEntry {
                     season: e.season,
                     episodes: vec![e],
                 }),
             }
         }
-        Ok(Some(SeriesDetail {
-            card,
-            kind: if kind == "anime" {
-                SourceKind::Anime
-            } else {
-                SourceKind::Shows
-            },
-            original_title,
-            overview,
-            genres: serde_json::from_str(&genres).unwrap_or_default(),
-            status,
-            first_air_date,
-            tmdb_id,
-            anilist_id,
-            has_backdrop,
-            has_logo,
-            seasons,
-            next_up,
-        }))
+        Ok(Some(detail))
     }
 
     pub fn series_poster(&self, series_id: i64) -> Result<Option<PathBuf>> {

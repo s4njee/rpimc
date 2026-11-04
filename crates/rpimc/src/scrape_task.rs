@@ -1,6 +1,8 @@
-//! Works through the scrape queue: matches films on TMDB (after reading any
+//! Works through the scrape queues: matches films on TMDB (after reading any
 //! NFO beside them), fetches details and missing artwork, then ratings from
-//! OMDb. Providers pace themselves; this decides what to do with failures.
+//! OMDb; series go to AniList (anime) or TMDB TV (shows, see
+//! `series_scrape`). Providers pace themselves; this decides what to do with
+//! failures.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,11 +10,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use rpimc_library::{ArtKind, Job, Library, MovieMetadata, Origin, RatingEntry};
+use rpimc_scrape::anilist::AniList;
 use rpimc_scrape::nfo::{LocalMovie, find_movie_nfo, parse_movie_nfo};
 use rpimc_scrape::omdb::Omdb;
 use rpimc_scrape::score::decide;
 use rpimc_scrape::tmdb::{MovieDetails, Tmdb};
-use rpimc_scrape::{Http, ProviderError};
+use rpimc_scrape::{Http, ProviderError, image};
 use rpimc_server::Event;
 use tokio::sync::{Notify, broadcast};
 use tracing::{info, warn};
@@ -23,6 +26,10 @@ pub struct Scraper {
     /// Shared with the server, which searches it for manual matches.
     pub tmdb: Option<Arc<Tmdb>>,
     pub omdb: Option<Omdb>,
+    /// Needs no key, so always on outside tests.
+    pub anilist: Option<AniList>,
+    /// English anime titles over romaji (the UI language is English).
+    pub prefer_english: bool,
     pub events: broadcast::Sender<Event>,
     /// Woken after scans and manual matches queue work.
     pub wake: Arc<Notify>,
@@ -33,6 +40,13 @@ const RATINGS_MAX_AGE_S: i64 = 30 * 24 * 3600;
 /// Longest wait between retries of a network failure.
 const MAX_BACKOFF_S: i64 = 6 * 3600;
 
+/// Which queue a job came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Queue {
+    Films,
+    Series,
+}
+
 enum Outcome {
     Done,
     /// Stop this provider for now (its key was refused).
@@ -41,7 +55,7 @@ enum Outcome {
     Pause,
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     lib: &Arc<Library>,
     f: impl FnOnce(&Library) -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -55,7 +69,19 @@ impl Scraper {
             info!("no TMDB key in secrets.toml: films keep their file names and local artwork");
         }
         let mut last_requeue = None::<tokio::time::Instant>;
+        let mut last_airing = None::<tokio::time::Instant>;
         loop {
+            if last_airing.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
+                for provider in ["anilist", "tmdb"] {
+                    if let Ok(n) =
+                        blocking(&self.library, move |l| l.requeue_aired_series(provider)).await
+                        && n > 0
+                    {
+                        info!(provider, series = n, "new episodes aired: refreshing");
+                    }
+                }
+                last_airing = Some(tokio::time::Instant::now());
+            }
             if self.omdb.is_some()
                 && last_requeue.is_none_or(|t| t.elapsed() > Duration::from_secs(24 * 3600))
             {
@@ -69,7 +95,10 @@ impl Scraper {
                 }
                 last_requeue = Some(tokio::time::Instant::now());
             }
-            let worked = self.batch("tmdb").await + self.batch("omdb").await;
+            let worked = self.batch(Queue::Films, "tmdb").await
+                + self.batch(Queue::Films, "omdb").await
+                + self.batch(Queue::Series, "anilist").await
+                + self.batch(Queue::Series, "tmdb").await;
             if worked == 0 {
                 tokio::select! {
                     _ = self.wake.notified() => {}
@@ -80,25 +109,31 @@ impl Scraper {
     }
 
     /// Runs due jobs for one provider; returns how many it handled.
-    async fn batch(&mut self, provider: &'static str) -> usize {
+    async fn batch(&mut self, queue: Queue, provider: &'static str) -> usize {
         let enabled = match provider {
             "tmdb" => self.tmdb.is_some(),
+            "anilist" => self.anilist.is_some(),
             _ => self.omdb.is_some(),
         };
         if !enabled {
             return 0;
         }
-        let jobs = blocking(&self.library, move |l| l.next_jobs(provider, 16))
-            .await
-            .unwrap_or_default();
+        let jobs = blocking(&self.library, move |l| match queue {
+            Queue::Films => l.next_jobs(provider, 16),
+            Queue::Series => l.next_series_jobs(provider, 16),
+        })
+        .await
+        .unwrap_or_default();
         let mut handled = 0;
         for job in jobs {
-            let result = match provider {
-                "tmdb" => self.match_film(job.movie_id).await,
-                _ => self.fetch_ratings(job.movie_id).await,
+            let result = match (queue, provider) {
+                (Queue::Films, "tmdb") => self.match_film(job.movie_id).await,
+                (Queue::Films, _) => self.fetch_ratings(job.movie_id).await,
+                (Queue::Series, "anilist") => self.match_anime(job.movie_id).await,
+                (Queue::Series, _) => self.match_show(job.movie_id).await,
             };
             handled += 1;
-            match self.settle(provider, job, result).await {
+            match self.settle(queue, provider, job, result).await {
                 Outcome::Done => {}
                 Outcome::Pause => break,
                 Outcome::Disable(message) => {
@@ -109,6 +144,7 @@ impl Scraper {
                     });
                     match provider {
                         "tmdb" => self.tmdb = None,
+                        "anilist" => self.anilist = None,
                         _ => self.omdb = None,
                     }
                     break;
@@ -117,9 +153,12 @@ impl Scraper {
             let _ = self.events.send(Event::Library);
         }
         if handled > 0 {
-            let pending = blocking(&self.library, move |l| l.pending_jobs(provider))
-                .await
-                .unwrap_or(0);
+            let pending = blocking(&self.library, move |l| match queue {
+                Queue::Films => l.pending_jobs(provider),
+                Queue::Series => l.pending_series_jobs(provider),
+            })
+            .await
+            .unwrap_or(0);
             let _ = self.events.send(Event::Matching {
                 provider: provider.into(),
                 pending,
@@ -131,30 +170,55 @@ impl Scraper {
     /// Records a job's result and says whether to go on.
     async fn settle(
         &self,
+        queue: Queue,
         provider: &'static str,
         job: Job,
         result: Result<(), ProviderError>,
     ) -> Outcome {
         let lib = &self.library;
         let id = job.id;
+        let series = queue == Queue::Series;
+        let retry = move |l: &Library, error: &str, delay: i64| {
+            if series {
+                l.series_job_retry(id, error, delay)
+            } else {
+                l.job_retry(id, error, delay)
+            }
+        };
         let stored = match result {
-            Ok(()) => blocking(lib, move |l| l.job_done(id)).await,
+            Ok(()) => {
+                blocking(lib, move |l| {
+                    if series {
+                        l.series_job_done(id)
+                    } else {
+                        l.job_done(id)
+                    }
+                })
+                .await
+            }
             Err(e @ ProviderError::Auth { .. }) => return Outcome::Disable(e.to_string()),
             Err(ProviderError::RateLimited { retry_after, .. }) => {
                 let delay = retry_after.as_secs() as i64;
-                let _ = blocking(lib, move |l| l.job_retry(id, "rate limited", delay)).await;
+                let _ = blocking(lib, move |l| retry(l, "rate limited", delay)).await;
                 return Outcome::Pause;
             }
             Err(e @ ProviderError::Transport(_)) => {
                 let delay = (60i64 << job.attempts.min(10)).min(MAX_BACKOFF_S);
-                warn!(provider, movie_id = job.movie_id, error = %e, retry_in_s = delay, "provider unreachable");
+                warn!(provider, ?queue, id = job.movie_id, error = %e, retry_in_s = delay, "provider unreachable");
                 let error = e.to_string();
-                blocking(lib, move |l| l.job_retry(id, &error, delay)).await
+                blocking(lib, move |l| retry(l, &error, delay)).await
             }
             Err(e) => {
-                warn!(provider, movie_id = job.movie_id, error = %e, "giving up on this film");
+                warn!(provider, ?queue, id = job.movie_id, error = %e, "giving up on this one");
                 let error = e.to_string();
-                blocking(lib, move |l| l.job_failed(id, &error)).await
+                blocking(lib, move |l| {
+                    if series {
+                        l.series_job_failed(id, &error)
+                    } else {
+                        l.job_failed(id, &error)
+                    }
+                })
+                .await
             }
         };
         if let Err(e) = stored {
@@ -281,35 +345,10 @@ impl Scraper {
         store: &Path,
         tmdb_path: &str,
     ) -> Result<PathBuf, String> {
-        let name = tmdb_path.trim_start_matches('/');
-        if name.is_empty() || name.contains('/') || name.starts_with('.') {
-            return Err(format!("unexpected image path {tmdb_path:?}"));
-        }
-        let file = store.join(name);
-        if file.is_file() {
-            return Ok(file);
-        }
-        let res = self
-            .http
-            .get(rpimc_scrape::http::Request {
-                url: url.to_owned(),
-                headers: vec![],
-            })
-            .await?;
-        if res.status != 200 || res.body.is_empty() {
-            return Err(format!("{url} answered {}", res.status));
-        }
-        tokio::fs::create_dir_all(store)
-            .await
-            .map_err(|e| e.to_string())?;
-        let tmp = file.with_extension("part");
-        tokio::fs::write(&tmp, &res.body)
-            .await
-            .map_err(|e| e.to_string())?;
-        tokio::fs::rename(&tmp, &file)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(file)
+        let name = image::file_name(tmdb_path)
+            .filter(|n| tmdb_path.trim_start_matches('/') == *n)
+            .ok_or_else(|| format!("unexpected image path {tmdb_path:?}"))?;
+        image::fetch(&*self.http, url, store, name).await
     }
 
     async fn fetch_ratings(&self, movie_id: i64) -> Result<(), ProviderError> {
@@ -414,6 +453,24 @@ mod tests {
         "poster_path": "/heat.jpg", "credits": {"cast": [{"name": "Al Pacino", "character": "Hanna"}],
         "crew": [{"name": "Michael Mann", "job": "Director"}]}}"#;
 
+    const SPY: &str = r#"{"data": {"Page": {"media": [{"id": 140960, "format": "TV", "episodes": 12,
+        "status": "FINISHED", "seasonYear": 2022, "startDate": {"year": 2022, "month": 4, "day": 9},
+        "title": {"romaji": "SPY×FAMILY", "english": "SPY x FAMILY", "native": "SPY×FAMILY"},
+        "synonyms": [], "coverImage": {"extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx140960.jpg"},
+        "description": "A spy<br>needs a family.", "genres": ["Action", "Comedy"], "averageScore": 85,
+        "popularity": 500000, "nextAiringEpisode": null, "relations": {"edges": []}}]}}}"#;
+    const SEVERANCE_SEARCH: &str = r#"{"results": [{"id": 95396, "name": "Severance",
+        "original_name": "Severance", "first_air_date": "2022-02-17", "popularity": 90}]}"#;
+    const SEVERANCE: &str = r#"{"id": 95396, "name": "Severance", "original_name": "Severance",
+        "overview": "Mark leads a team.", "first_air_date": "2022-02-17", "status": "Returning Series",
+        "vote_average": 8.4, "vote_count": 2000, "genres": [{"name": "Drama"}], "poster_path": "/sev.jpg",
+        "seasons": [{"season_number": 1, "episode_count": 9}, {"season_number": 2, "episode_count": 10}],
+        "external_ids": {"imdb_id": "tt11280740"}}"#;
+    const SEVERANCE_S1: &str = r#"{"episodes": [
+        {"season_number": 1, "episode_number": 1, "name": "Good News About Hell", "overview": "Mark.",
+         "air_date": "2022-02-17", "still_path": "/s1e1.jpg", "runtime": 57},
+        {"season_number": 1, "episode_number": 2, "name": "Episode 2", "overview": ""}]}"#;
+
     impl Http for FakeTmdb {
         fn get(&self, req: Request) -> BoxFuture<'_, Result<Response, String>> {
             self.asked.lock().unwrap().push(req.url.clone());
@@ -424,12 +481,12 @@ mod tests {
                     body,
                 })
             };
-            let res = if req.url.contains("image.tmdb.org") {
+            let res = if req.url.contains("image.tmdb.org") || req.url.contains("anilist.co/file") {
                 let mut jpeg = Vec::new();
-                image::RgbImage::from_pixel(300, 450, image::Rgb([90, 20, 20]))
+                ::image::RgbImage::from_pixel(300, 450, ::image::Rgb([90, 20, 20]))
                     .write_to(
                         &mut std::io::Cursor::new(&mut jpeg),
-                        image::ImageFormat::Jpeg,
+                        ::image::ImageFormat::Jpeg,
                     )
                     .unwrap();
                 ok(jpeg)
@@ -437,6 +494,14 @@ mod tests {
                 ok(self.search.as_bytes().to_vec())
             } else if req.url.contains("/movie/949") {
                 ok(HEAT.as_bytes().to_vec())
+            } else if req.url.contains("graphql.anilist.co") {
+                ok(SPY.as_bytes().to_vec())
+            } else if req.url.contains("/search/tv") {
+                ok(SEVERANCE_SEARCH.as_bytes().to_vec())
+            } else if req.url.contains("/tv/95396/season/1") {
+                ok(SEVERANCE_S1.as_bytes().to_vec())
+            } else if req.url.contains("/tv/95396") {
+                ok(SEVERANCE.as_bytes().to_vec())
             } else {
                 Ok(Response {
                     status: 404,
@@ -491,6 +556,8 @@ mod tests {
             http: http.clone(),
             tmdb: Some(Arc::new(Tmdb::new(http.clone(), "eyJtest", "en-US", "US"))),
             omdb: None,
+            anilist: Some(AniList::new(http.clone())),
+            prefer_english: true,
             events: tx,
             wake: Default::default(),
         };
@@ -509,7 +576,7 @@ mod tests {
     #[tokio::test]
     async fn search_match_fills_details_and_downloads_art() {
         let mut s = setup("match", FOUND, 200, None);
-        assert_eq!(s.scraper.batch("tmdb").await, 1);
+        assert_eq!(s.scraper.batch(Queue::Films, "tmdb").await, 1);
         let card = s.library.movies().unwrap().remove(0);
         assert_eq!(card.match_state, "matched");
         assert!(card.has_poster, "downloaded poster");
@@ -530,7 +597,7 @@ mod tests {
     async fn an_nfo_with_an_id_skips_the_search_and_keeps_its_plot() {
         let nfo = "<movie><plot>My plot</plot><uniqueid type=\"tmdb\">949</uniqueid></movie>";
         let mut s = setup("nfo", FOUND, 200, Some(nfo));
-        s.scraper.batch("tmdb").await;
+        s.scraper.batch(Queue::Films, "tmdb").await;
         assert!(
             !s.http
                 .asked
@@ -549,7 +616,7 @@ mod tests {
     async fn weak_results_leave_the_film_unmatched() {
         let other = r#"{"results": [{"id": 5, "title": "Heathers", "release_date": "1989-03-31", "popularity": 9}]}"#;
         let mut s = setup("unmatched", other, 200, None);
-        s.scraper.batch("tmdb").await;
+        s.scraper.batch(Queue::Films, "tmdb").await;
         let card = s.library.movies().unwrap().remove(0);
         assert_eq!(card.match_state, "unmatched");
         assert!(
@@ -565,7 +632,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_key_disables_tmdb_and_keeps_the_job() {
         let mut s = setup("auth", FOUND, 401, None);
-        s.scraper.batch("tmdb").await;
+        s.scraper.batch(Queue::Films, "tmdb").await;
         assert!(s.scraper.tmdb.is_none());
         assert_eq!(s.library.pending_jobs("tmdb").unwrap(), 1);
         let mut problem = None;
@@ -575,5 +642,97 @@ mod tests {
             }
         }
         assert_eq!(problem.as_deref(), Some("TMDB refused the API key"));
+    }
+
+    /// A shows and an anime source beside the films, scanned.
+    fn add_series(s: &Setup) -> (i64, i64) {
+        let shows = s.dir.join("shows/Severance/Season 1");
+        let anime = s.dir.join("anime/[SubsPlease] Spy x Family (01-12)");
+        std::fs::create_dir_all(&shows).unwrap();
+        std::fs::create_dir_all(&anime).unwrap();
+        std::fs::write(shows.join("Severance.S01E01.mkv"), b"1").unwrap();
+        std::fs::write(shows.join("Severance.S01E02.mkv"), b"2").unwrap();
+        std::fs::write(
+            anime.join("[SubsPlease] Spy x Family - 01 (1080p).mkv"),
+            b"a",
+        )
+        .unwrap();
+        let sources = s
+            .library
+            .sync_sources(&[
+                SourceConfig {
+                    name: "Films".into(),
+                    path: s.dir.join("films"),
+                    kind: SourceKind::Movies,
+                },
+                SourceConfig {
+                    name: "Shows".into(),
+                    path: s.dir.join("shows"),
+                    kind: SourceKind::Shows,
+                },
+                SourceConfig {
+                    name: "Anime".into(),
+                    path: s.dir.join("anime"),
+                    kind: SourceKind::Anime,
+                },
+            ])
+            .unwrap();
+        for source in sources.iter().filter(|s| s.kind != SourceKind::Movies) {
+            s.library.scan(source, |_| {}).unwrap();
+        }
+        (
+            s.library.series_cards(SourceKind::Shows).unwrap()[0].id,
+            s.library.series_cards(SourceKind::Anime).unwrap()[0].id,
+        )
+    }
+
+    #[tokio::test]
+    async fn anime_matches_on_anilist_with_its_cover() {
+        let mut s = setup("anilist", FOUND, 200, None);
+        let (_, spy) = add_series(&s);
+        assert_eq!(s.scraper.batch(Queue::Series, "anilist").await, 1);
+        let d = s.library.series_detail(spy).unwrap().unwrap();
+        assert_eq!(
+            (
+                d.card.title.as_str(),
+                d.card.match_state.as_str(),
+                d.anilist_id
+            ),
+            ("SPY x FAMILY", "matched", Some(140960))
+        );
+        assert_eq!(
+            (d.status.as_deref(), d.score, d.card.format.as_deref()),
+            (Some("Ended"), Some(8.5), Some("TV"))
+        );
+        assert_eq!(d.overview.as_deref(), Some("A spy needs a family."));
+        assert!(d.card.has_poster, "AniList cover downloaded");
+        assert!(s.library.series_poster(spy).unwrap().is_some());
+        assert_eq!(s.library.pending_series_jobs("anilist").unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn shows_match_on_tmdb_and_fill_the_seasons_on_disk() {
+        let mut s = setup("tmdb-tv", FOUND, 200, None);
+        let (sev, _) = add_series(&s);
+        assert_eq!(s.scraper.batch(Queue::Series, "tmdb").await, 1);
+        let d = s.library.series_detail(sev).unwrap().unwrap();
+        assert_eq!(
+            (d.tmdb_id, d.score, d.card.match_state.as_str()),
+            (Some(95396), Some(8.4), "matched")
+        );
+        let eps = &d.seasons[0].episodes;
+        assert_eq!(eps[0].title.as_deref(), Some("Good News About Hell"));
+        assert_eq!(eps[1].title, None, "TMDB's placeholder name is dropped");
+        assert!(eps[0].has_still && !eps[1].has_still);
+        let asked = s.http.asked.lock().unwrap().clone();
+        assert!(asked.iter().any(|u| u.contains("/tv/95396/season/1")));
+        assert!(
+            !asked.iter().any(|u| u.contains("/season/2")),
+            "only seasons on disk"
+        );
+        assert!(
+            !asked.iter().any(|u| u.contains("s1e1.jpg")),
+            "stills wait to be shown"
+        );
     }
 }

@@ -63,6 +63,7 @@ fn app(name: &str) -> TestApp {
         events: broadcast::channel(16).0,
         rescan: mpsc::channel(1).0,
         tmdb: None,
+        http: Arc::new(rpimc_scrape::Replay::new(dir.join("fixtures"))),
         scrape_wake: Default::default(),
     };
     let state = AppState::new("test-host".into(), "none".into(), services);

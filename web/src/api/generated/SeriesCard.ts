@@ -5,6 +5,10 @@
  */
 export type SeriesCard = { id: number, title: string, sort_title: string, year: number | null, added_at: number, has_poster: boolean, match_state: string, 
 /**
+ * AniList's format (TV, MOVIE, OVA…), for the anime Films filter.
+ */
+format: string | null, 
+/**
  * Episodes with a file present.
  */
 episodes: number, unwatched: number, 

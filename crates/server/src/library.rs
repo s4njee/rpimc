@@ -35,6 +35,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/series/{id}", get(series_detail))
         .route("/api/series/{id}/poster", get(series_poster))
         .route("/api/series/{id}/backdrop", get(series_backdrop))
+        .route("/api/series/{id}/refresh", post(series_refresh))
+        .route("/api/episodes/{id}/still", get(episode_still))
         .route("/api/episodes/{id}/play", post(play_episode))
         .route("/api/episodes/{id}/watched", post(episode_watched))
 }
@@ -328,6 +330,61 @@ async fn series_backdrop(
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
     image(&state, id, |l, id| l.series_hero(id), "image/jpeg").await
+}
+
+async fn series_refresh(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let lib = state.library.clone();
+    tokio::task::spawn_blocking(move || {
+        let provider = match lib.series_query(id)?.kind {
+            SourceKind::Anime => "anilist",
+            _ => "tmdb",
+        };
+        lib.enqueue_series(id, provider)
+    })
+    .await??;
+    state.scrape_wake.notify_one();
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// An episode's still, downloaded from TMDB the first time a row shows it:
+/// a long-running show has thousands, most never seen.
+async fn episode_still(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let lib = state.library.clone();
+    let (card, remote) = tokio::task::spawn_blocking(move || {
+        anyhow::Ok((lib.episode_still_card(id)?, lib.episode_still(id)?.1))
+    })
+    .await??;
+    let card = match (card, remote) {
+        (Some(card), _) => card,
+        (None, Some(remote)) => {
+            let name = rpimc_scrape::image::file_name(&remote)
+                .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no still".into()))?
+                .to_owned();
+            let url = Tmdb::image_url(&remote, "w300");
+            let store = state.library.art_store().join("tmdb");
+            let file = rpimc_scrape::image::fetch(&*state.http, &url, &store, &name)
+                .await
+                .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e))?;
+            let lib = state.library.clone();
+            tokio::task::spawn_blocking(move || lib.set_episode_still(id, &file)).await??
+        }
+        (None, None) => return Err(ApiError(StatusCode::NOT_FOUND, "no still".into())),
+    };
+    let bytes = tokio::fs::read(&card).await.map_err(anyhow::Error::from)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "max-age=86400"),
+        ],
+        Body::from(bytes),
+    )
+        .into_response())
 }
 
 async fn play_episode(

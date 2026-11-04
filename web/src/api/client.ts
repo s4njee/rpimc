@@ -52,6 +52,8 @@ export const api = {
   seriesDetail: (id: number) => request<SeriesDetail>(`/api/series/${id}`),
   seriesPosterUrl: (id: number) => `/api/series/${id}/poster`,
   seriesBackdropUrl: (id: number) => `/api/series/${id}/backdrop`,
+  refreshSeries: (id: number) => post<void>(`/api/series/${id}/refresh`, {}),
+  episodeStillUrl: (id: number) => `/api/episodes/${id}/still`,
   playEpisode: (id: number, fromStart: boolean) =>
     post<PlayResponse>(`/api/episodes/${id}/play`, { from_start: fromStart, file_id: null }),
   setEpisodeWatched: (id: number, watched: boolean) => post<void>(`/api/episodes/${id}/watched`, { watched }),

@@ -249,7 +249,9 @@ pub fn air_date(stem: &str) -> Option<String> {
 pub fn parse_episode(stem: &str) -> EpisodeName {
     static PARENS: LazyLock<Regex> = LazyLock::new(|| re(r"\([^)]*\)"));
     static DATE: LazyLock<Regex> = LazyLock::new(|| {
-        re(r"(19\d{2}|20\d{2})\s*[.\-_]\s*(1[0-2]|0?[1-9])\s*[.\-_]\s*(3[01]|[12]\d|0?[1-9])")
+        re(
+            r"(19\d{2}|20\d{2})(?:\s*[.\-_]\s*|\s)(1[0-2]|0?[1-9])(?:\s*[.\-_]\s*|\s)(3[01]|[12]\d|0?[1-9])(?:\s|$)",
+        )
     });
     static SXE_SPAN: LazyLock<Regex> =
         LazyLock::new(|| re(r"(?:^|\s)S(\d{1,2})\s?E(\d{1,4})E(\d{1,4})"));
@@ -432,6 +434,15 @@ mod tests {
         assert_eq!(
             (sxe.season, sxe.episode, sxe.episode_end),
             (Some(1), Some(3), Some(4))
+        );
+        let scene = ep("The.Daily.Show.2024.03.05.Guest.720p.WEB.h264-EDITH");
+        assert_eq!(
+            (
+                scene.series.as_str(),
+                scene.episode,
+                scene.air_date.as_deref()
+            ),
+            ("The Daily Show", None, Some("2024-03-05"))
         );
         let dated = ep("[Group] Show - 2024.03.01 - Spring");
         assert_eq!(

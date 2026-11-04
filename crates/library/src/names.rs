@@ -8,7 +8,7 @@ use std::path::Path;
 /// Version of the rules in this module and `episodes`. Bump it when they
 /// change how a file is placed: the next scan of every source then re-places
 /// files it would otherwise skip as unchanged.
-pub const NAME_RULES: i64 = 1;
+pub const NAME_RULES: i64 = 2;
 
 /// Extensions the scanner treats as video.
 pub const VIDEO_EXTENSIONS: &[&str] = &[

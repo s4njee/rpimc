@@ -51,10 +51,7 @@ impl Omdb {
         self.limit.wait().await;
         let res = self
             .http
-            .get(Request {
-                url: url.clone(),
-                headers: vec![],
-            })
+            .get(Request::get(url.clone()))
             .await
             .map_err(ProviderError::Transport)?;
         let json: Value = serde_json::from_slice(&res.body)

@@ -1,6 +1,7 @@
 mod config;
 mod library_task;
 mod scrape_task;
+mod series_scrape;
 mod shares_task;
 
 use std::io::IsTerminal;
@@ -143,9 +144,11 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
     tokio::spawn(
         scrape_task::Scraper {
             library: library.clone(),
-            http,
+            http: http.clone(),
             tmdb: tmdb.clone(),
             omdb,
+            anilist: Some(rpimc_scrape::anilist::AniList::new(http.clone())),
+            prefer_english: config.scrape.language.starts_with("en"),
             events: events.clone(),
             wake: scrape_wake.clone(),
         }
@@ -180,6 +183,7 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
         events,
         rescan,
         tmdb,
+        http,
         scrape_wake,
     };
     let state = AppState::new(host, mode, services);

@@ -28,6 +28,17 @@ export function episodeCode(e: EpisodeEntry): string {
 
 const minutes = (s: number) => `${Math.max(1, Math.round(s / 60))}m`;
 
+/** "Episode 13 · Sat 9 Nov" for the next episode to air, if any is due. */
+export function airing(d: Pick<SeriesDetail, 'next_episode' | 'next_airing_at'>, now = Date.now()): string | null {
+  if (d.next_airing_at === null || d.next_airing_at * 1000 < now) return null;
+  const when = new Date(d.next_airing_at * 1000).toLocaleDateString(undefined, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  });
+  return d.next_episode !== null ? `Episode ${d.next_episode} · ${when}` : when;
+}
+
 /**
  * One series (U4.4), after the handoff's show-detail screen: it opens on the
  * season holding the next episode to watch, with that episode focused.
@@ -115,8 +126,11 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
     const seasons = d.seasons.filter((s) => s.season !== null && s.season > 0).length;
     return [
       d.card.year,
+      d.certification,
       seasons > 1 ? `${seasons} seasons` : null,
       `${d.card.episodes} ${d.card.episodes === 1 ? 'episode' : 'episodes'}`,
+      d.score !== null ? `★ ${d.score.toFixed(1)}` : null,
+      d.status,
     ].filter(Boolean);
   };
 
@@ -148,6 +162,12 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
                     <span class="pill warn">Not matched</span>
                   </Show>
                 </div>
+                <Show when={airing(d()) || d().genres.length > 0}>
+                  <div class="series-extra">
+                    <Show when={airing(d())}>{(a) => <span class="pill airing">Next: {a()}</span>}</Show>
+                    <span>{d().genres.slice(0, 4).join(' · ')}</span>
+                  </div>
+                </Show>
                 <Show when={d().overview}>{(o) => <p class="series-overview">{o()}</p>}</Show>
               </div>
 
@@ -194,6 +214,9 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
                           on:activate={() => void play(e)}
                         >
                           <div class="still">
+                            <Show when={e.has_still}>
+                              <img src={api.episodeStillUrl(e.id)} alt="" decoding="async" />
+                            </Show>
                             <Show when={resumeAt() && e.duration_s}>
                               <div class="progress">
                                 <div style={{ width: `${(100 * e.position_s) / e.duration_s!}%` }} />
@@ -216,7 +239,9 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void }) {
                                 ? `${minutes(e.duration_s - resumeAt()!)} left`
                                 : e.duration_s
                                   ? minutes(e.duration_s)
-                                  : ''}
+                                  : e.runtime_min
+                                    ? `${e.runtime_min}m`
+                                    : ''}
                             </span>
                             <span class="episode-action">{resumeAt() ? `▶ Resume ${clock(resumeAt()!)}` : '▶ Play'}</span>
                           </div>

@@ -5,16 +5,29 @@ import { type GridCard, type GridHandle, PosterGrid } from '../movies/PosterGrid
 import { nav, onFocus } from '../ui';
 
 type Sort = 'title' | 'added' | 'next';
-type Filter = 'all' | 'unwatched' | 'unmatched';
+type Filter = 'all' | 'films' | 'unwatched' | 'unmatched';
 const SORTS: Sort[] = ['title', 'next', 'added'];
 const SORT_LABELS: Record<Sort, string> = { title: 'A–Z', next: 'Next up', added: 'Recently added' };
-const FILTERS: Filter[] = ['all', 'unwatched', 'unmatched'];
-const FILTER_LABELS: Record<Filter, string> = { all: 'All', unwatched: 'Unwatched', unmatched: 'Unmatched' };
+const FILTER_LABELS: Record<Filter, string> = { all: 'All', films: 'Films', unwatched: 'Unwatched', unmatched: 'Unmatched' };
+/** Anime keeps its films here (AniList's MOVIE format), so they get a filter. */
+const filtersFor = (kind: 'shows' | 'anime'): Filter[] =>
+  kind === 'anime' ? ['all', 'films', 'unwatched', 'unmatched'] : ['all', 'unwatched', 'unmatched'];
+
+export const isFilm = (s: SeriesCard) => s.format === 'MOVIE';
 
 export function view(series: SeriesCard[], filter: Filter, sort: Sort): SeriesCard[] {
-  const kept = series.filter((s) =>
-    filter === 'unwatched' ? s.unwatched > 0 : filter === 'unmatched' ? s.match_state === 'unmatched' : true,
-  );
+  const kept = series.filter((s) => {
+    switch (filter) {
+      case 'films':
+        return isFilm(s);
+      case 'unwatched':
+        return s.unwatched > 0;
+      case 'unmatched':
+        return s.match_state === 'unmatched';
+      default:
+        return true;
+    }
+  });
   const byTitle = (a: SeriesCard, b: SeriesCard) => a.sort_title.localeCompare(b.sort_title);
   switch (sort) {
     case 'title':
@@ -54,7 +67,7 @@ export function SeriesPage(props: {
       title: s.title,
       meta: [
         s.year,
-        `${s.episodes} ${s.episodes === 1 ? 'episode' : 'episodes'}`,
+        isFilm(s) && s.episodes === 1 ? 'Film' : `${s.episodes} ${s.episodes === 1 ? 'episode' : 'episodes'}`,
         s.unwatched > 0 && s.unwatched < s.episodes ? `${s.unwatched} unwatched` : null,
       ]
         .filter(Boolean)
@@ -136,7 +149,7 @@ export function SeriesPage(props: {
         >
           Sort: {SORT_LABELS[sort()]}
         </div>
-        <For each={FILTERS}>
+        <For each={filtersFor(props.kind)}>
           {(f) => (
             <div
               class="chip"

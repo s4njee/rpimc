@@ -197,6 +197,17 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE source ADD COLUMN name_rules INTEGER NOT NULL DEFAULT 0;
     "#,
+    // 6: series metadata from AniList and TMDB TV; episode stills fetched
+    // when first shown (thousands of them, most never looked at).
+    r#"
+    ALTER TABLE series ADD COLUMN format TEXT;
+    ALTER TABLE series ADD COLUMN score REAL;
+    ALTER TABLE series ADD COLUMN certification TEXT;
+    ALTER TABLE series ADD COLUMN next_episode INTEGER;
+    ALTER TABLE series ADD COLUMN next_airing_at INTEGER;
+    ALTER TABLE episode ADD COLUMN still_url TEXT;
+    ALTER TABLE episode ADD COLUMN runtime_min INTEGER;
+    "#,
 ];
 
 pub(crate) struct Db(Mutex<Connection>);

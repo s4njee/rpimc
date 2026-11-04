@@ -49,6 +49,41 @@ pub struct MovieDetails {
     pub logo: Option<String>,
 }
 
+/// A TV series' TMDB record.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TvDetails {
+    pub id: u64,
+    pub name: String,
+    pub original_name: String,
+    pub overview: String,
+    pub first_air_date: Option<String>,
+    pub year: Option<u16>,
+    /// "Returning Series", "Ended", "Canceled"…
+    pub status: Option<String>,
+    pub genres: Vec<String>,
+    pub imdb_id: Option<String>,
+    pub certification: Option<String>,
+    /// 0–10, when anyone has voted.
+    pub vote_average: Option<f64>,
+    /// (season number, episode count) for every season TMDB lists.
+    pub seasons: Vec<(u32, u32)>,
+    pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    pub logo: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TvEpisode {
+    pub season: u32,
+    pub episode: u32,
+    pub name: String,
+    pub overview: String,
+    pub air_date: Option<String>,
+    /// Image path for a still (append to an image base URL with a size).
+    pub still: Option<String>,
+    pub runtime_min: Option<u32>,
+}
+
 pub struct Tmdb {
     http: Arc<dyn Http>,
     credential: Credential,
@@ -115,6 +150,7 @@ impl Tmdb {
             .get(Request {
                 url: url.clone(),
                 headers,
+                body: None,
             })
             .await
             .map_err(ProviderError::Transport)?;
@@ -163,6 +199,53 @@ impl Tmdb {
             return Ok(parse_search(&self.get("/search/movie", &query).await?));
         }
         Ok(found)
+    }
+
+    /// TV series named `title`; with the first-air year, then without.
+    pub async fn search_tv(
+        &self,
+        title: &str,
+        year: Option<u16>,
+    ) -> Result<Vec<Candidate>, ProviderError> {
+        let mut query = vec![
+            ("query", title.to_owned()),
+            ("include_adult", "false".to_owned()),
+            ("language", self.language.clone()),
+        ];
+        if let Some(y) = year {
+            query.push(("first_air_date_year", y.to_string()));
+        }
+        let found = parse_tv_search(&self.get("/search/tv", &query).await?);
+        if found.is_empty() && year.is_some() {
+            query.pop();
+            return Ok(parse_tv_search(&self.get("/search/tv", &query).await?));
+        }
+        Ok(found)
+    }
+
+    pub async fn tv(&self, id: u64) -> Result<TvDetails, ProviderError> {
+        let lang = self.language.split('-').next().unwrap_or("en").to_owned();
+        let query = [
+            ("language", self.language.clone()),
+            (
+                "append_to_response",
+                "external_ids,images,content_ratings".to_owned(),
+            ),
+            ("include_image_language", format!("{lang},null,en")),
+        ];
+        let json = self.get(&format!("/tv/{id}"), &query).await?;
+        Ok(parse_tv(&json, &lang, &self.region))
+    }
+
+    /// One season's episodes.
+    pub async fn season(&self, id: u64, season: u32) -> Result<Vec<TvEpisode>, ProviderError> {
+        let json = self
+            .get(
+                &format!("/tv/{id}/season/{season}"),
+                &[("language", self.language.clone())],
+            )
+            .await?;
+        Ok(parse_season(&json))
     }
 
     /// The TMDB film for an IMDb id (from an NFO that names only that).
@@ -216,6 +299,7 @@ pub fn parse_search(json: &Value) -> Vec<Candidate> {
                         year: year_of(&r["release_date"]),
                         popularity: r["popularity"].as_f64().unwrap_or(0.0),
                         poster_path: r["poster_path"].as_str().map(str::to_owned),
+                        alt_titles: Vec::new(),
                     })
                 })
                 .collect()
@@ -254,6 +338,104 @@ fn certification(json: &Value, region: &str) -> Option<String> {
         .find(|r| r["type"] == 3)
         .or_else(|| releases.iter().find(rated))
         .map(|r| str_of(&r["certification"]))
+}
+
+pub fn parse_tv_search(json: &Value) -> Vec<Candidate> {
+    json["results"]
+        .as_array()
+        .map(|results| {
+            results
+                .iter()
+                .filter_map(|r| {
+                    Some(Candidate {
+                        id: r["id"].as_u64()?,
+                        title: str_of(&r["name"]),
+                        original_title: str_of(&r["original_name"]),
+                        year: year_of(&r["first_air_date"]),
+                        popularity: r["popularity"].as_f64().unwrap_or(0.0),
+                        poster_path: r["poster_path"].as_str().map(str::to_owned),
+                        alt_titles: Vec::new(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_tv(json: &Value, lang: &str, region: &str) -> TvDetails {
+    let images = &json["images"];
+    let ui = Some(lang);
+    TvDetails {
+        id: json["id"].as_u64().unwrap_or(0),
+        name: str_of(&json["name"]),
+        original_name: str_of(&json["original_name"]),
+        overview: str_of(&json["overview"]),
+        first_air_date: json["first_air_date"]
+            .as_str()
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned),
+        year: year_of(&json["first_air_date"]),
+        status: json["status"].as_str().map(str::to_owned),
+        vote_average: json["vote_average"]
+            .as_f64()
+            .filter(|_| json["vote_count"].as_u64().unwrap_or(0) > 0),
+        genres: json["genres"]
+            .as_array()
+            .map(|g| g.iter().map(|g| str_of(&g["name"])).collect())
+            .unwrap_or_default(),
+        imdb_id: json["external_ids"]["imdb_id"]
+            .as_str()
+            .filter(|i| i.starts_with("tt"))
+            .map(str::to_owned),
+        certification: json["content_ratings"]["results"]
+            .as_array()
+            .and_then(|r| r.iter().find(|r| r["iso_3166_1"] == region))
+            .and_then(|r| r["rating"].as_str())
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned),
+        seasons: json["seasons"]
+            .as_array()
+            .map(|s| {
+                s.iter()
+                    .filter_map(|s| {
+                        Some((
+                            s["season_number"].as_u64()? as u32,
+                            s["episode_count"].as_u64().unwrap_or(0) as u32,
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        poster: pick_image(images, "posters", &[ui, None, Some("en")])
+            .or_else(|| json["poster_path"].as_str().map(str::to_owned)),
+        backdrop: pick_image(images, "backdrops", &[None, ui, Some("en")])
+            .or_else(|| json["backdrop_path"].as_str().map(str::to_owned)),
+        logo: pick_image(images, "logos", &[ui, Some("en"), None]),
+    }
+}
+
+pub fn parse_season(json: &Value) -> Vec<TvEpisode> {
+    json["episodes"]
+        .as_array()
+        .map(|eps| {
+            eps.iter()
+                .filter_map(|e| {
+                    Some(TvEpisode {
+                        season: e["season_number"].as_u64()? as u32,
+                        episode: e["episode_number"].as_u64()? as u32,
+                        name: str_of(&e["name"]),
+                        overview: str_of(&e["overview"]),
+                        air_date: e["air_date"]
+                            .as_str()
+                            .filter(|d| !d.is_empty())
+                            .map(str::to_owned),
+                        still: e["still_path"].as_str().map(str::to_owned),
+                        runtime_min: e["runtime"].as_u64().filter(|&r| r > 0).map(|r| r as u32),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn parse_movie(json: &Value, lang: &str, region: &str) -> MovieDetails {
@@ -420,6 +602,52 @@ mod tests {
             (m.runtime_min, m.vote_average, m.poster),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn tv_series_and_seasons() {
+        let tv = parse_tv(
+            &json!({
+                "id": 1396, "name": "Breaking Bad", "original_name": "Breaking Bad", "overview": "A chemistry teacher…",
+                "first_air_date": "2008-01-20", "status": "Ended", "genres": [{"name": "Drama"}, {"name": "Crime"}],
+                "external_ids": {"imdb_id": "tt0903747"},
+                "content_ratings": {"results": [{"iso_3166_1": "US", "rating": "TV-MA"}]},
+                "seasons": [{"season_number": 0, "episode_count": 9}, {"season_number": 1, "episode_count": 7}],
+                "poster_path": "/bb.jpg", "images": {"posters": [], "backdrops": [], "logos": []}
+            }),
+            "en",
+            "US",
+        );
+        assert_eq!(
+            (tv.year, tv.status.as_deref(), tv.certification.as_deref()),
+            (Some(2008), Some("Ended"), Some("TV-MA"))
+        );
+        assert_eq!(tv.seasons, [(0, 9), (1, 7)]);
+        assert_eq!(tv.poster.as_deref(), Some("/bb.jpg"));
+        let eps = parse_season(&json!({"episodes": [
+            {"season_number": 1, "episode_number": 1, "name": "Pilot", "overview": "…", "air_date": "2008-01-20", "still_path": "/s1.jpg", "runtime": 58},
+            {"season_number": 1, "episode_number": 2, "name": "Cat's in the Bag...", "air_date": "", "still_path": null}
+        ]}));
+        assert_eq!(
+            eps[0],
+            TvEpisode {
+                season: 1,
+                episode: 1,
+                name: "Pilot".into(),
+                overview: "…".into(),
+                air_date: Some("2008-01-20".into()),
+                still: Some("/s1.jpg".into()),
+                runtime_min: Some(58)
+            }
+        );
+        assert_eq!(
+            (eps[1].air_date.clone(), eps[1].still.clone()),
+            (None, None)
+        );
+        let found = parse_tv_search(
+            &json!({"results": [{"id": 1396, "name": "Breaking Bad", "original_name": "Breaking Bad", "first_air_date": "2008-01-20", "popularity": 300}]}),
+        );
+        assert_eq!((found[0].id, found[0].year), (1396, Some(2008)));
     }
 
     #[test]

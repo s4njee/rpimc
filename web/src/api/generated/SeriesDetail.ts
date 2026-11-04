@@ -3,7 +3,15 @@ import type { SeasonEntry } from "./SeasonEntry";
 import type { SeriesCard } from "./SeriesCard";
 import type { SourceKind } from "./SourceKind";
 
-export type SeriesDetail = { card: SeriesCard, kind: SourceKind, original_title: string | null, overview: string | null, genres: Array<string>, status: string | null, first_air_date: string | null, tmdb_id: number | null, anilist_id: number | null, has_backdrop: boolean, has_logo: boolean, seasons: Array<SeasonEntry>, 
+export type SeriesDetail = { card: SeriesCard, kind: SourceKind, original_title: string | null, overview: string | null, genres: Array<string>, status: string | null, first_air_date: string | null, certification: string | null, 
+/**
+ * 0–10.
+ */
+score: number | null, 
+/**
+ * The next episode to air and when (Unix seconds), for airing shows.
+ */
+next_episode: number | null, next_airing_at: number | null, tmdb_id: number | null, anilist_id: number | null, has_backdrop: boolean, has_logo: boolean, seasons: Array<SeasonEntry>, 
 /**
  * The episode to play next: the first unwatched one after the last
  * watched, else the first.

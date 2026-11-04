@@ -11,12 +11,14 @@ pub struct Candidate {
     pub popularity: f64,
     /// Provider image path, for showing the choice to a person.
     pub poster_path: Option<String>,
+    /// Other names it goes by (AniList's English, native and synonyms).
+    pub alt_titles: Vec<String>,
 }
 
 /// Score at or above which a result can be accepted (with a year to check).
-const ACCEPT: f64 = 0.85;
+pub(crate) const ACCEPT: f64 = 0.85;
 /// A runner-up this close is a tie.
-const TIE: f64 = 0.05;
+pub(crate) const TIE: f64 = 0.05;
 /// In a tie, the best must be this many times more popular to win.
 const POPULARITY_LEAD: f64 = 3.0;
 
@@ -117,7 +119,11 @@ fn year_score(want: u16, got: Option<u16>) -> f64 {
 
 /// How well `c` fits a file named `title` from `year` (0..=1).
 pub fn score(title: &str, year: Option<u16>, c: &Candidate) -> f64 {
-    let t = title_similarity(title, &c.title).max(title_similarity(title, &c.original_title));
+    let t = std::iter::once(&c.title)
+        .chain(std::iter::once(&c.original_title))
+        .chain(&c.alt_titles)
+        .map(|candidate| title_similarity(title, candidate))
+        .fold(0.0, f64::max);
     match year {
         Some(y) => 0.65 * t + 0.35 * year_score(y, c.year),
         None => t,
@@ -165,6 +171,7 @@ mod tests {
             year: Some(year),
             popularity,
             poster_path: None,
+            alt_titles: Vec::new(),
         }
     }
 
@@ -221,6 +228,7 @@ mod tests {
             year: Some(1985),
             popularity: 10.0,
             poster_path: None,
+            alt_titles: Vec::new(),
         };
         assert_eq!(
             decide("Ran", Some(1985), std::slice::from_ref(&film)),
@@ -233,9 +241,27 @@ mod tests {
             year: Some(2001),
             popularity: 20.0,
             poster_path: None,
+            alt_titles: Vec::new(),
         };
         assert_eq!(
             decide("Le Fabuleux Destin d Amelie Poulain", Some(2001), &[amelie]),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn alternative_titles_count() {
+        let frieren = Candidate {
+            id: 154587,
+            title: "Frieren: Beyond Journey's End".into(),
+            original_title: "Sousou no Frieren".into(),
+            year: Some(2023),
+            popularity: 300_000.0,
+            poster_path: None,
+            alt_titles: vec!["Frieren".into(), "葬送のフリーレン".into()],
+        };
+        assert_eq!(
+            decide("Frieren", Some(2023), std::slice::from_ref(&frieren)),
             Some(0)
         );
     }

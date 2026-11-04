@@ -17,6 +17,18 @@ pub struct Request {
     /// [`redact`]ed copies.
     pub url: String,
     pub headers: Vec<(String, String)>,
+    /// A JSON body makes this a POST (AniList's GraphQL); None is a GET.
+    pub body: Option<String>,
+}
+
+impl Request {
+    pub fn get(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -55,7 +67,14 @@ impl Default for Reqwest {
 impl Http for Reqwest {
     fn get(&self, req: Request) -> BoxFuture<'_, Result<Response, String>> {
         Box::pin(async move {
-            let mut builder = self.0.get(&req.url);
+            let mut builder = match &req.body {
+                Some(body) => self
+                    .0
+                    .post(&req.url)
+                    .header("content-type", "application/json")
+                    .body(body.clone()),
+                None => self.0.get(&req.url),
+            };
             for (k, v) in &req.headers {
                 builder = builder.header(k, v);
             }
@@ -137,6 +156,16 @@ fn without_secrets(url: &str) -> String {
 /// credentials plus a stable hash of it (FNV-1a, which unlike std's hasher
 /// never changes).
 pub fn fixture_name(url: &str) -> String {
+    fixture_name_with_body(url, None)
+}
+
+/// As [`fixture_name`], with a POST body folded into the hash so two
+/// GraphQL queries to one endpoint get two fixtures.
+pub fn fixture_name_for(req: &Request) -> String {
+    fixture_name_with_body(&req.url, req.body.as_deref())
+}
+
+fn fixture_name_with_body(url: &str, body: Option<&str>) -> String {
     let redacted = without_secrets(url);
     let without_scheme = redacted
         .split_once("://")
@@ -155,7 +184,11 @@ pub fn fixture_name(url: &str) -> String {
         slug = slug.replace("--", "-");
     }
     slug.truncate(80);
-    let hash = redacted.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+    let hashed = match body {
+        Some(b) => format!("{redacted}\n{b}"),
+        None => redacted.clone(),
+    };
+    let hash = hashed.bytes().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ b as u64).wrapping_mul(0x100000001b3)
     });
     format!("{}-{:08x}.json", slug.trim_matches('-'), hash as u32)
@@ -175,7 +208,7 @@ impl Replay {
 
 impl Http for Replay {
     fn get(&self, req: Request) -> BoxFuture<'_, Result<Response, String>> {
-        let path = self.dir.join(fixture_name(&req.url));
+        let path = self.dir.join(fixture_name_for(&req));
         Box::pin(async move {
             let text = tokio::fs::read_to_string(&path)
                 .await
@@ -214,6 +247,7 @@ impl Http for Record {
     fn get(&self, req: Request) -> BoxFuture<'_, Result<Response, String>> {
         Box::pin(async move {
             let url = req.url.clone();
+            let name = fixture_name_for(&req);
             let res = self.inner.get(req).await?;
             // Images and other binary bodies are not worth keeping.
             if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&res.body) {
@@ -222,7 +256,7 @@ impl Http for Record {
                     status: res.status,
                     body,
                 };
-                let path = self.dir.join(fixture_name(&url));
+                let path = self.dir.join(name);
                 let text = serde_json::to_string_pretty(&fixture).map_err(|e| e.to_string())?;
                 tokio::fs::create_dir_all(&self.dir)
                     .await
@@ -274,20 +308,11 @@ mod tests {
         let url = "https://api.example.com/x?q=1";
         let fixture = r#"{"url":"https://api.example.com/x?q=1","status":200,"body":{"ok":true}}"#;
         std::fs::write(dir.join(fixture_name(url)), fixture).unwrap();
-        let res = Replay::new(&dir)
-            .get(Request {
-                url: url.into(),
-                headers: vec![],
-            })
-            .await
-            .unwrap();
+        let res = Replay::new(&dir).get(Request::get(url)).await.unwrap();
         assert_eq!(res.status, 200);
         assert_eq!(res.body, br#"{"ok":true}"#);
         let missing = Replay::new(&dir)
-            .get(Request {
-                url: "https://api.example.com/y".into(),
-                headers: vec![],
-            })
+            .get(Request::get("https://api.example.com/y"))
             .await;
         assert!(missing.unwrap_err().contains("no fixture"));
         std::fs::remove_dir_all(dir).unwrap();

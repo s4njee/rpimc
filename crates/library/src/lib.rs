@@ -11,6 +11,7 @@ pub mod names;
 pub mod probe;
 mod scan;
 mod series;
+mod series_meta;
 mod series_scan;
 
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ pub use meta::{
 pub use probe::Probe;
 pub use scan::ScanStats;
 pub use series::{EpisodeEntry, Item, SeasonEntry, SeriesCard, SeriesDetail};
+pub use series_meta::{EpisodeMetadata, SeriesMetadata, SeriesQuery};
 
 use crate::db::Db;
 
@@ -452,7 +454,10 @@ impl Library {
             let conn = self.db.lock();
             let mut stmt = conn.prepare(
                 "SELECT poster FROM movie UNION SELECT fanart FROM movie UNION SELECT provider_poster FROM movie
-                 UNION SELECT provider_backdrop FROM movie UNION SELECT logo FROM movie",
+                 UNION SELECT provider_backdrop FROM movie UNION SELECT logo FROM movie
+                 UNION SELECT poster FROM series UNION SELECT fanart FROM series
+                 UNION SELECT provider_poster FROM series UNION SELECT provider_backdrop FROM series
+                 UNION SELECT logo FROM series UNION SELECT still FROM episode",
             )?;
             stmt.query_map([], |r| r.get::<_, Option<String>>(0))?
                 .filter_map(|r| r.ok().flatten())
@@ -467,7 +472,11 @@ impl Library {
         }
         let mut removed = 0;
         let mut bytes = 0;
-        for dir in [&self.art_cache, &self.art_store.join("tmdb")] {
+        for dir in [
+            &self.art_cache,
+            &self.art_store.join("tmdb"),
+            &self.art_store.join("anilist"),
+        ] {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
             };

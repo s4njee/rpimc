@@ -615,3 +615,127 @@ fn better_name_rules_re_place_unchanged_files_and_keep_probes() {
     assert!(f.lib.unprobed(10).unwrap().is_empty(), "the probe is kept");
     assert_eq!(f.lib.movies().unwrap()[0].duration_s, Some(9600.0));
 }
+
+#[test]
+fn series_metadata_respects_locks_and_fills_episodes() {
+    let (f, tv) = series_fixture("series-meta", SourceKind::Shows);
+    let root = PathBuf::from(&tv.path);
+    touch(&root.join("Severance/Season 1/Severance.S01E01.mkv"), b"1");
+    touch(&root.join("Severance/Season 1/Severance.S01E02.mkv"), b"2");
+    touch(
+        &root.join("The Daily Show/The.Daily.Show.2024.03.05.mkv"),
+        b"d",
+    );
+    f.lib.scan(&tv, |_| {}).unwrap();
+    let cards = f.lib.series_cards(SourceKind::Shows).unwrap();
+    let id = |t: &str| cards.iter().find(|c| c.title == t).unwrap().id;
+    let sev = id("Severance");
+
+    let q = f.lib.series_query(sev).unwrap();
+    assert_eq!(
+        (q.seasons.clone(), q.absolute, q.episodes),
+        (vec![1], false, 2)
+    );
+    let jobs = f.lib.next_series_jobs("tmdb", 10).unwrap();
+    assert_eq!(jobs.len(), 2, "both shows queued for TMDB");
+
+    f.lib
+        .apply_series_metadata(
+            sev,
+            &SeriesMetadata {
+                title: Some("Severance (owner)".into()),
+                ..Default::default()
+            },
+            Origin::Local,
+        )
+        .unwrap();
+    f.lib
+        .apply_series_metadata(
+            sev,
+            &SeriesMetadata {
+                tmdb_id: Some(95396),
+                title: Some("Severance".into()),
+                overview: Some("Mark leads a team.".into()),
+                genres: Some(vec!["Drama".into()]),
+                score: Some(8.4),
+                next_episode: Some(3),
+                next_airing_at: Some(1_900_000_000),
+                ..Default::default()
+            },
+            Origin::Provider,
+        )
+        .unwrap();
+    let described = f
+        .lib
+        .apply_episode_metadata(
+            sev,
+            &[
+                EpisodeMetadata {
+                    season: 1,
+                    episode: 1,
+                    title: Some("Good News About Hell".into()),
+                    still_url: Some("/still1.jpg".into()),
+                    runtime_min: Some(57),
+                    ..Default::default()
+                },
+                EpisodeMetadata {
+                    season: 1,
+                    episode: 9,
+                    title: Some("Not on disk".into()),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(described, 1);
+
+    let d = f.lib.series_detail(sev).unwrap().unwrap();
+    assert_eq!(
+        d.card.title, "Severance (owner)",
+        "the owner's title is locked"
+    );
+    assert_eq!(d.card.match_state, "matched");
+    assert_eq!(
+        (d.tmdb_id, d.score, d.next_episode),
+        (Some(95396), Some(8.4), Some(3))
+    );
+    assert_eq!(d.genres, ["Drama"]);
+    let e1 = &d.seasons[0].episodes[0];
+    assert_eq!(
+        (e1.title.as_deref(), e1.has_still, e1.runtime_min),
+        (Some("Good News About Hell"), true, Some(57))
+    );
+    assert!(!d.seasons[0].episodes[1].has_still);
+    assert_eq!(
+        f.lib.episode_still(e1.id).unwrap(),
+        (None, Some("/still1.jpg".into()))
+    );
+
+    // Date-named episodes are found by air date and gain their numbers.
+    let daily = id("The Daily Show");
+    f.lib
+        .apply_episode_metadata(
+            daily,
+            &[EpisodeMetadata {
+                season: 29,
+                episode: 27,
+                air_date: Some("2024-03-05".into()),
+                title: Some("Guest".into()),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+    let e = &f.lib.series_detail(daily).unwrap().unwrap().seasons[0].episodes[0];
+    assert_eq!(
+        (e.season, e.episode, e.title.as_deref()),
+        (Some(29), Some(27), Some("Guest"))
+    );
+
+    // Job lifecycle mirrors the film queue's.
+    f.lib.series_job_retry(jobs[0].id, "429", 3600).unwrap();
+    f.lib.series_job_done(jobs[1].id).unwrap();
+    assert!(f.lib.next_series_jobs("tmdb", 10).unwrap().is_empty());
+    assert_eq!(f.lib.pending_series_jobs("tmdb").unwrap(), 1);
+    f.lib.enqueue_series(jobs[1].movie_id, "tmdb").unwrap();
+    assert_eq!(f.lib.next_series_jobs("tmdb", 10).unwrap().len(), 1);
+}
