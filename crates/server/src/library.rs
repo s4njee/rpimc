@@ -374,7 +374,7 @@ async fn series_candidates(
             .into_iter()
             .map(|m| SeriesCandidate {
                 id: m.id,
-                title: m.title(true).to_owned(),
+                title: m.title(state.anime_titles).to_owned(),
                 original_title: m.romaji.clone(),
                 year: m.year,
                 format: m.format,

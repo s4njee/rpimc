@@ -7,6 +7,7 @@ pub mod error;
 pub mod http;
 pub mod image;
 pub mod limit;
+pub mod local_series;
 pub mod nfo;
 pub mod omdb;
 pub mod score;

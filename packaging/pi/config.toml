@@ -21,11 +21,22 @@ scale = 2
 discover = true
 
 [library]
-# Each folder is one kind. Shows and anime scanning arrive in M3.
+# Each folder is one kind: "movies", "shows" or "anime".
 # [[library.sources]]
 # name = "Films"
 # path = "/mnt/media/Movies"
 # kind = "movies"
+#
+# Inside a series folder, series.json ({"tmdb_id": 1399}, {"anilist_id": 21},
+# {"numbering": "absolute"}), a Kodi tvshow.nfo, or a {tmdb-1399} /
+# [anilistid-21] tag in the folder name pins its match.
+
+[scrape]
+# language = "en-US"
+# region = "US"
+# Anime titles: "english", "romaji" or "native" (each falls back to the
+# others). Changing it re-titles every anime.
+# anime_titles = "english"
 
 # HDR goes through the handoff to Atrium's patched mpv, built into
 # /opt/rpimc-mpv by packaging/pi/install.sh. rpimc raises the connector's

@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use rpimc_display::{CageConfig, DisplayMode};
 use rpimc_library::SourceConfig;
 use rpimc_player::PlayerConfig;
+use rpimc_scrape::anilist::TitleLanguage;
 use serde::Deserialize;
 
 /// `~/.config/rpimc/config.toml`. Every key has a default, so the file is
@@ -48,6 +49,20 @@ pub struct ScrapeConfig {
     pub language: String,
     /// Country whose age certification is shown, e.g. "US", "GB", "DE".
     pub region: String,
+    /// Anime titles: "english", "romaji" or "native"; each falls back to
+    /// the others. Unset: English for an English `language`, else romaji.
+    pub anime_titles: Option<TitleLanguage>,
+}
+
+impl ScrapeConfig {
+    pub fn anime_titles(&self) -> TitleLanguage {
+        self.anime_titles
+            .unwrap_or(if self.language.starts_with("en") {
+                TitleLanguage::English
+            } else {
+                TitleLanguage::Romaji
+            })
+    }
 }
 
 impl Default for ScrapeConfig {
@@ -55,6 +70,7 @@ impl Default for ScrapeConfig {
         Self {
             language: "en-US".into(),
             region: "US".into(),
+            anime_titles: None,
         }
     }
 }
@@ -231,6 +247,17 @@ mod tests {
     fn secrets_never_print() {
         let s: Secrets = toml::from_str("tmdb = \"abc123\"").unwrap();
         assert!(!format!("{s:?}").contains("abc123"));
+    }
+
+    #[test]
+    fn the_shipped_sample_parses() {
+        let text = include_str!("../../../packaging/pi/config.toml");
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.scrape.anime_titles(), TitleLanguage::English);
+        let romaji: Config = toml::from_str("[scrape]\nlanguage = \"de-DE\"").unwrap();
+        assert_eq!(romaji.scrape.anime_titles(), TitleLanguage::Romaji);
+        let native: Config = toml::from_str("[scrape]\nanime_titles = \"native\"").unwrap();
+        assert_eq!(native.scrape.anime_titles(), TitleLanguage::Native);
     }
 
     #[test]

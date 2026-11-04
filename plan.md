@@ -734,6 +734,28 @@ S2.6 anime episode mapping (schema v8–v9):
   far); per-season folders matched to different AniList entries of one
   show stay separate series.
 
+Local overrides and settings:
+
+- `series.json` (Atrium's keys: `title`, `tmdb_id`, `anilist_id`,
+  `numbering`; zero ids mean none, `id` is ignored), Kodi `tvshow.nfo`
+  (title, plot, premiered, `<uniqueid>` tmdb/anilist/imdb) and folder-name
+  tags (`{tmdb-1399}`, `[tmdbid-1399]`, `{anilist-21}`, `{imdb-tt…}`) are
+  read from every top folder of a series before any provider, per field in
+  that order, and applied as locked fields: a pinned id skips the search.
+  Anime pin AniList ids; their TMDB show stays the community list's.
+- `"numbering": "absolute"` on a show places its running count on TMDB's
+  seasons by their lengths ("Show - 10" with a nine-episode first season is
+  S02E01).
+- A subfolder named for its series plus a numeral is that season ("Mob
+  Psycho 100 III", "… 2nd Season"); only beside the series' own title, so
+  "Lupin III" and "After War Gundam X" stay titles (name rules v5).
+- `[scrape] anime_titles` = english / romaji / native, each falling back to
+  the others (unset: English for an English `language`, else romaji);
+  changing it re-titles every anime on the next start. The shipped sample
+  config is now parsed by a test.
+- Not done: season and episode NFOs, `series.json` `id` (two same-titled
+  folders stay one series), and writing series.json back.
+
 Left in M3: TMDB TV and anime titles against the real library (needs the
 key); collection folders ("Mobile Suit Gundam Complete Collection",
 "Studio Ghibli") merge into one series until matched or split by

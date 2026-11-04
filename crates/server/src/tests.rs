@@ -66,6 +66,7 @@ fn app(name: &str) -> TestApp {
         anilist: Arc::new(AniList::new(Arc::new(rpimc_scrape::Replay::new(
             dir.join("fixtures"),
         )))),
+        anime_titles: Default::default(),
         http: Arc::new(rpimc_scrape::Replay::new(dir.join("fixtures"))),
         scrape_wake: Default::default(),
     };

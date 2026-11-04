@@ -373,6 +373,25 @@ pub fn season_folder(name: &str) -> Option<u32> {
 /// A season named anywhere in a release folder ("Dexter S05",
 /// "Scrubs Season 1 [1080p]", "BoJack.Horseman.S01.1080p"), for folders that
 /// hold one season. Ranges ("S01-S07") name none.
+/// A subfolder named for its series plus a season: "Mob Psycho 100 III",
+/// "Mob Psycho 100 2nd Season" inside "Mob Psycho 100". Only beside the
+/// series' own title, so "Lupin III" or "Gundam X" stay titles.
+pub fn season_after_title(folder: &str, series: &str) -> Option<u32> {
+    let folder = clean_title(folder).0.to_lowercase();
+    let rest = folder.strip_prefix(&series.to_lowercase())?.trim();
+    let rest = rest.strip_suffix(" season").unwrap_or(rest);
+    let roman = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
+    if let Some(at) = roman.iter().position(|r| *r == rest) {
+        return Some(at as u32 + 1);
+    }
+    let digits = rest.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let suffix = &rest[digits.len()..];
+    match (digits.parse::<u32>(), suffix) {
+        (Ok(n), "st" | "nd" | "rd" | "th") if (1..=30).contains(&n) => Some(n),
+        _ => None,
+    }
+}
+
 pub fn season_in_name(name: &str) -> Option<u32> {
     static ONE: LazyLock<Regex> =
         LazyLock::new(|| re(r"(?:^|[\s._\-\[(])(?:season\s*|s)0*(\d{1,2})(?:$|[\s._\])])"));
@@ -637,6 +656,39 @@ mod tests {
         assert_eq!(season_folder("season 1"), Some(1));
         assert_eq!(season_folder("Specials"), Some(0));
         assert_eq!(season_folder("Extras 2"), None);
+    }
+
+    #[test]
+    fn seasons_after_the_series_title() {
+        assert_eq!(
+            season_after_title("Mob Psycho 100 III", "Mob Psycho 100"),
+            Some(3)
+        );
+        assert_eq!(
+            season_after_title("[DB] Mob Psycho 100 II (BD 1080p)", "Mob Psycho 100"),
+            Some(2)
+        );
+        assert_eq!(
+            season_after_title("Mob Psycho 100 2nd Season", "Mob Psycho 100"),
+            Some(2)
+        );
+        assert_eq!(
+            season_after_title("Lupin III", "Studio Ghibli Collection"),
+            None
+        );
+        assert_eq!(
+            season_after_title("After War Gundam X", "Mobile Suit Gundam"),
+            None
+        );
+        assert_eq!(
+            season_after_title("Mob Psycho 100", "Mob Psycho 100"),
+            None,
+            "the title alone"
+        );
+        assert_eq!(
+            season_after_title("Mob Psycho 100 Reigen", "Mob Psycho 100"),
+            None
+        );
     }
 
     #[test]

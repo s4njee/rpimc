@@ -17,7 +17,7 @@ use axum::{Json, Router};
 use rpimc_library::Library;
 use rpimc_player::{Player, PlayerStatus};
 use rpimc_scrape::Http;
-use rpimc_scrape::anilist::AniList;
+use rpimc_scrape::anilist::{AniList, TitleLanguage};
 use rpimc_scrape::tmdb::Tmdb;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
@@ -42,6 +42,8 @@ pub struct AppState {
     tmdb: Option<Arc<Tmdb>>,
     /// For anime fix-match searches; needs no key.
     anilist: Arc<AniList>,
+    /// Which anime title fix-match results show.
+    anime_titles: TitleLanguage,
     /// Fetches episode stills when first shown.
     http: Arc<dyn Http>,
     scrape_wake: Arc<Notify>,
@@ -86,6 +88,7 @@ pub struct Services {
     /// For manual-match searches; None without a TMDB key.
     pub tmdb: Option<Arc<Tmdb>>,
     pub anilist: Arc<AniList>,
+    pub anime_titles: TitleLanguage,
     pub http: Arc<dyn Http>,
     /// Tells the scraper a film was queued.
     pub scrape_wake: Arc<Notify>,
@@ -100,6 +103,7 @@ impl AppState {
             rescan,
             tmdb,
             anilist,
+            anime_titles,
             http,
             scrape_wake,
         } = services;
@@ -116,6 +120,7 @@ impl AppState {
             rescan,
             tmdb,
             anilist,
+            anime_titles,
             http,
             scrape_wake,
         })

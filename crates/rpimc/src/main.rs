@@ -150,7 +150,7 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
             tmdb: tmdb.clone(),
             omdb,
             anilist: Some(anilist.clone()),
-            prefer_english: config.scrape.language.starts_with("en"),
+            anime_titles: config.scrape.anime_titles(),
             events: events.clone(),
             wake: scrape_wake.clone(),
         }
@@ -186,6 +186,7 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
         rescan,
         tmdb,
         anilist,
+        anime_titles: config.scrape.anime_titles(),
         http,
         scrape_wake,
     };

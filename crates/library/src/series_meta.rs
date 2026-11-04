@@ -287,6 +287,31 @@ impl Library {
         Ok(described)
     }
 
+    /// The top-level folders the series' files are in, on every source (a
+    /// merged series can span shares). Files at a source's root have none.
+    pub fn series_folders(&self, series_id: i64) -> Result<Vec<PathBuf>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT f.path, s.path FROM file f JOIN episode e ON e.id = f.episode_id
+             JOIN source s ON s.id = f.source_id
+             WHERE e.series_id = ?1 AND f.missing = 0",
+        )?;
+        let mut dirs: Vec<PathBuf> = stmt
+            .query_map([series_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .filter_map(Result::ok)
+            .filter_map(|(file, root)| {
+                let rel = Path::new(&file).strip_prefix(&root).ok()?;
+                let top = rel.components().next()?;
+                (rel.components().count() > 1).then(|| Path::new(&root).join(top))
+            })
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        Ok(dirs)
+    }
+
     /// The owner's choice of entry (AniList for anime, TMDB for shows):
     /// locked, with the old match's artwork dropped and details refetched.
     /// Returns the series' id, which changes if it joins another series

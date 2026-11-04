@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use rpimc_library::{ArtKind, Job, Library, MovieMetadata, Origin, RatingEntry};
-use rpimc_scrape::anilist::AniList;
+use rpimc_scrape::anilist::{AniList, TitleLanguage};
 use rpimc_scrape::nfo::{LocalMovie, find_movie_nfo, parse_movie_nfo};
 use rpimc_scrape::omdb::Omdb;
 use rpimc_scrape::score::decide;
@@ -28,8 +28,8 @@ pub struct Scraper {
     pub omdb: Option<Omdb>,
     /// Needs no key, so always on outside tests.
     pub anilist: Option<Arc<AniList>>,
-    /// English anime titles over romaji (the UI language is English).
-    pub prefer_english: bool,
+    /// Which of an anime's titles to show.
+    pub anime_titles: TitleLanguage,
     pub events: broadcast::Sender<Event>,
     /// Woken after scans and manual matches queue work.
     pub wake: Arc<Notify>,
@@ -67,6 +67,20 @@ impl Scraper {
     pub async fn run(mut self) {
         if self.tmdb.is_none() {
             info!("no TMDB key in secrets.toml: films keep their file names and local artwork");
+        }
+        // Titles in another language: every anime is matched again.
+        let lang = self.anime_titles.as_str();
+        let retitle = blocking(&self.library, move |l| {
+            let before = l.state("anime_titles")?;
+            if before.as_deref().is_some_and(|b| b != lang) {
+                l.requeue_series("anilist")?;
+            }
+            l.set_state("anime_titles", lang)?;
+            Ok(before.is_some_and(|b| b != lang))
+        })
+        .await;
+        if let Ok(true) = retitle {
+            info!(language = lang, "anime title language changed: re-titling");
         }
         let mut last_requeue = None::<tokio::time::Instant>;
         let mut last_airing = None::<tokio::time::Instant>;
@@ -454,6 +468,9 @@ mod tests {
         "poster_path": "/heat.jpg", "credits": {"cast": [{"name": "Al Pacino", "character": "Hanna"}],
         "crew": [{"name": "Michael Mann", "job": "Director"}]}}"#;
 
+    const SEVERANCE_S2: &str = r#"{"episodes": [
+        {"season_number": 2, "episode_number": 1, "name": "Hello, Ms. Cobel", "overview": "",
+         "air_date": "2025-01-17", "still_path": "/s2e1.jpg", "runtime": 50}]}"#;
     const SPY: &str = r#"{"data": {"Page": {"media": [{"id": 140960, "format": "TV", "episodes": 12,
         "status": "FINISHED", "seasonYear": 2022, "startDate": {"year": 2022, "month": 4, "day": 9},
         "title": {"romaji": "SPY×FAMILY", "english": "SPY x FAMILY", "native": "SPY×FAMILY"},
@@ -526,6 +543,8 @@ mod tests {
                 ok(SPY_TV.as_bytes().to_vec())
             } else if req.url.contains("/search/tv") {
                 ok(SEVERANCE_SEARCH.as_bytes().to_vec())
+            } else if req.url.contains("/tv/95396/season/2") {
+                ok(SEVERANCE_S2.as_bytes().to_vec())
             } else if req.url.contains("/tv/95396/season/1") {
                 ok(SEVERANCE_S1.as_bytes().to_vec())
             } else if req.url.contains("/tv/95396") {
@@ -585,7 +604,7 @@ mod tests {
             tmdb: Some(Arc::new(Tmdb::new(http.clone(), "eyJtest", "en-US", "US"))),
             omdb: None,
             anilist: Some(Arc::new(AniList::new(http.clone()))),
-            prefer_english: true,
+            anime_titles: TitleLanguage::English,
             events: tx,
             wake: Default::default(),
         };
@@ -858,5 +877,88 @@ mod tests {
         };
         assert_eq!(ep(Some(1), 2), Some("Secure a Wife".into()));
         assert_eq!(ep(None, 2), None, "the spin-off's 02 stays undescribed");
+    }
+
+    /// A shows source holding one folder, scanned; returns the series id.
+    fn one_show(s: &Setup, folder: &str, files: &[&str], series_json: &str) -> i64 {
+        let dir = s.dir.join("shows").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in files {
+            std::fs::write(dir.join(f), f.as_bytes()).unwrap();
+        }
+        std::fs::write(dir.join("series.json"), series_json).unwrap();
+        let sources = s
+            .library
+            .sync_sources(&[
+                SourceConfig {
+                    name: "Films".into(),
+                    path: s.dir.join("films"),
+                    kind: SourceKind::Movies,
+                },
+                SourceConfig {
+                    name: "Shows".into(),
+                    path: s.dir.join("shows"),
+                    kind: SourceKind::Shows,
+                },
+            ])
+            .unwrap();
+        let shows = sources
+            .iter()
+            .find(|x| x.kind == SourceKind::Shows)
+            .unwrap();
+        s.library.scan(shows, |_| {}).unwrap();
+        s.library.series_cards(SourceKind::Shows).unwrap()[0].id
+    }
+
+    #[tokio::test]
+    async fn a_series_json_pins_the_show_and_its_title() {
+        let mut s = setup("series-json", FOUND, 200, None);
+        let id = one_show(
+            &s,
+            "Sev",
+            &["Sev.S01E01.mkv"],
+            r#"{"title": "Severance (mine)", "tmdb_id": 95396}"#,
+        );
+        assert_eq!(s.scraper.batch(Queue::Series, "tmdb").await, 1);
+        let d = s.library.series_detail(id).unwrap().unwrap();
+        assert_eq!(
+            (d.card.title.as_str(), d.tmdb_id),
+            ("Severance (mine)", Some(95396))
+        );
+        assert_eq!(
+            d.seasons[0].episodes[0].title.as_deref(),
+            Some("Good News About Hell")
+        );
+        let asked = s.http.asked.lock().unwrap().clone();
+        assert!(
+            !asked.iter().any(|u| u.contains("/search/tv")),
+            "no search: {asked:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn absolute_numbering_counts_through_tmdb_seasons() {
+        let mut s = setup("series-absolute", FOUND, 200, None);
+        let id = one_show(
+            &s,
+            "Severance",
+            &["Severance - 01.mkv", "Severance - 10.mkv"],
+            r#"{"numbering": "absolute", "tmdb_id": 95396}"#,
+        );
+        assert_eq!(s.scraper.batch(Queue::Series, "tmdb").await, 1);
+        let d = s.library.series_detail(id).unwrap().unwrap();
+        let titles: Vec<_> = d.seasons[0]
+            .episodes
+            .iter()
+            .map(|e| (e.episode, e.title.clone()))
+            .collect();
+        // Season 1 has nine episodes: the tenth is S02E01.
+        assert_eq!(
+            titles,
+            [
+                (Some(1), Some("Good News About Hell".into())),
+                (Some(10), Some("Hello, Ms. Cobel".into()))
+            ]
+        );
     }
 }

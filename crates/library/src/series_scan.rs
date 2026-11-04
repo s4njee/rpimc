@@ -12,7 +12,9 @@ use anyhow::Result;
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::SourceKind;
-use crate::episodes::{EpisodeName, clean_title, parse_episode, season_folder, season_in_name};
+use crate::episodes::{
+    EpisodeName, clean_title, parse_episode, season_after_title, season_folder, season_in_name,
+};
 use crate::names::{ParsedName, group_key, sort_title};
 use crate::scan::{ScanStats, mark_missing, now, walk_videos};
 
@@ -61,6 +63,13 @@ pub(crate) fn place(rel: &Path, kind: SourceKind) -> Option<Placement> {
         .season
         .or_else(|| folders.iter().rev().find_map(|f| season_folder(f)))
         .or_else(|| folders.iter().rev().find_map(|f| season_in_name(f)))
+        .or_else(|| {
+            folders
+                .iter()
+                .skip(1)
+                .rev()
+                .find_map(|f| season_after_title(f, &series))
+        })
         // TV names an episode within a season; anime counts absolutely.
         .or_else(|| (kind == SourceKind::Shows && episode.episode.is_some()).then_some(1));
 
@@ -346,6 +355,14 @@ mod tests {
             )
             .1,
             Some(5)
+        );
+        // A subfolder named for the series plus a numeral is that season.
+        assert_eq!(
+            placed(
+                "Mob Psycho 100/Mob Psycho 100 III/[DB]Mob Psycho 100 III_-_01_(Dual Audio_10bit_BD1080p_x265).mkv",
+                SourceKind::Anime
+            ),
+            ("Mob Psycho 100".into(), Some(3), Some(1), "s3e1".into())
         );
     }
 

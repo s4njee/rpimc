@@ -49,6 +49,23 @@ impl Library {
         Ok(rows.len())
     }
 
+    /// A value the app keeps between runs (not configuration).
+    pub fn state(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .lock()
+            .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn set_state(&self, key: &str, value: &str) -> Result<()> {
+        self.db.lock().execute(
+            "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     /// When the list was last replaced (Unix seconds).
     pub fn anime_map_fetched_at(&self) -> Result<Option<i64>> {
         Ok(self

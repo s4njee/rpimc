@@ -52,13 +52,42 @@ pub struct Media {
     pub sequels: Vec<u64>,
 }
 
-impl Media {
-    /// The title to show: English when asked and available, else romaji.
-    pub fn title(&self, prefer_english: bool) -> &str {
-        match (&self.english, prefer_english) {
-            (Some(en), true) if !en.is_empty() => en,
-            _ => &self.romaji,
+/// Which of an anime's titles to show (`[scrape] anime_titles`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleLanguage {
+    /// "Frieren: Beyond Journey's End".
+    #[default]
+    English,
+    /// "Sousou no Frieren".
+    Romaji,
+    /// "葬送のフリーレン".
+    Native,
+}
+
+impl TitleLanguage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::English => "english",
+            Self::Romaji => "romaji",
+            Self::Native => "native",
         }
+    }
+}
+
+impl Media {
+    /// The title to show: the one asked for, else English, romaji, native
+    /// in that order (romaji always exists).
+    pub fn title(&self, lang: TitleLanguage) -> &str {
+        let english = self.english.as_deref().filter(|t| !t.is_empty());
+        let native = self.native.as_deref().filter(|t| !t.is_empty());
+        let romaji = Some(self.romaji.as_str());
+        let order = match lang {
+            TitleLanguage::English => [english, romaji, native],
+            TitleLanguage::Romaji => [romaji, english, native],
+            TitleLanguage::Native => [native, english, romaji],
+        };
+        order.into_iter().flatten().next().unwrap_or(&self.romaji)
     }
 
     /// Every name the entry goes by.
@@ -363,8 +392,27 @@ mod tests {
     fn media_fields() {
         let m = parse_media(&frieren());
         assert_eq!((m.id, m.year, m.episodes), (154587, Some(2023), Some(28)));
-        assert_eq!(m.title(true), "Frieren: Beyond Journey’s End");
-        assert_eq!(m.title(false), "Sousou no Frieren");
+        assert_eq!(
+            m.title(TitleLanguage::English),
+            "Frieren: Beyond Journey’s End"
+        );
+        assert_eq!(m.title(TitleLanguage::Romaji), m.romaji);
+        assert_eq!(m.title(TitleLanguage::Native), m.native.as_deref().unwrap());
+        let bare = Media {
+            romaji: "Mahoyome".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            [
+                TitleLanguage::English,
+                TitleLanguage::Romaji,
+                TitleLanguage::Native
+            ]
+            .map(|l| bare.title(l)),
+            ["Mahoyome"; 3],
+            "romaji when nothing else is known"
+        );
+        assert_eq!(m.title(TitleLanguage::Romaji), "Sousou no Frieren");
         assert_eq!(m.start_date.as_deref(), Some("2023-09-29"));
         assert_eq!(
             m.description.as_deref(),
