@@ -65,6 +65,9 @@ pub struct TvDetails {
     pub certification: Option<String>,
     /// 0–10, when anyone has voted.
     pub vote_average: Option<f64>,
+    /// The next episode to air (its number in its season) and its date.
+    pub next_episode: Option<u32>,
+    pub next_air_date: Option<String>,
     /// (season number, episode count) for every season TMDB lists.
     pub seasons: Vec<(u32, u32)>,
     pub poster: Option<String>,
@@ -379,6 +382,12 @@ pub fn parse_tv(json: &Value, lang: &str, region: &str) -> TvDetails {
         vote_average: json["vote_average"]
             .as_f64()
             .filter(|_| json["vote_count"].as_u64().unwrap_or(0) > 0),
+        next_episode: json["next_episode_to_air"]["episode_number"]
+            .as_u64()
+            .map(|n| n as u32),
+        next_air_date: json["next_episode_to_air"]["air_date"]
+            .as_str()
+            .map(str::to_owned),
         genres: json["genres"]
             .as_array()
             .map(|g| g.iter().map(|g| str_of(&g["name"])).collect())

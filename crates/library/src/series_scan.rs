@@ -117,6 +117,7 @@ pub(crate) fn scan_series(
     };
     let mut seen = HashSet::new();
     let mut touched = HashSet::new();
+    let mut dirty = HashSet::new();
 
     for f in &files {
         let path = f.path.to_string_lossy().into_owned();
@@ -188,6 +189,8 @@ pub(crate) fn scan_series(
             }
         };
         touched.insert(series_id);
+        // New or changed files: read the owner's overrides again.
+        dirty.insert(series_id);
 
         // An episode folded into another (absolute "05" is S01E05) keeps
         // its files there.
@@ -251,6 +254,13 @@ pub(crate) fn scan_series(
     }
 
     stats.missing = mark_missing(tx, source_id, &seen)?;
+    for series_id in &dirty {
+        tx.execute(
+            "INSERT INTO series_job (series_id, provider) VALUES (?1, 'local')
+             ON CONFLICT(series_id, provider) DO UPDATE SET state = 'pending', attempts = 0, next_attempt = 0",
+            [series_id],
+        )?;
+    }
     for series_id in &touched {
         local_series_art(tx, *series_id, root)?;
     }

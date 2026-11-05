@@ -192,7 +192,8 @@ impl Library {
         let mut described = 0;
         for (id, e) in rows {
             described += tx.execute(
-                "UPDATE episode SET title = COALESCE(?2, title), overview = COALESCE(?3, overview),
+                "UPDATE episode SET title = IIF(local, title, COALESCE(?2, title)),
+                     overview = IIF(local, overview, COALESCE(?3, overview)),
                      air_date = COALESCE(air_date, ?4), still_url = COALESCE(?5, still_url),
                      runtime_min = COALESCE(?6, runtime_min)
                  WHERE id = ?1",

@@ -247,6 +247,13 @@ const MIGRATIONS: &[&str] = &[
     r#"
     DELETE FROM episode_alias;
     "#,
+    // 10: episode fields from the owner's NFO, which providers leave alone;
+    // and a 'local' job per series that reads its overrides without any
+    // provider (shows never reached them without a TMDB key).
+    r#"
+    ALTER TABLE episode ADD COLUMN local INTEGER NOT NULL DEFAULT 0;
+    INSERT OR IGNORE INTO series_job (series_id, provider) SELECT id, 'local' FROM series;
+    "#,
 ];
 
 pub(crate) struct Db(Mutex<Connection>);

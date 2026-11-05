@@ -255,7 +255,8 @@ impl Library {
         let mut described = 0;
         for e in episodes {
             let mut n = tx.execute(
-                "UPDATE episode SET title = COALESCE(?4, title), overview = COALESCE(?5, overview),
+                "UPDATE episode SET title = IIF(local, title, COALESCE(?4, title)),
+                     overview = IIF(local, overview, COALESCE(?5, overview)),
                      air_date = COALESCE(air_date, ?6), still_url = COALESCE(?7, still_url),
                      runtime_min = COALESCE(?8, runtime_min)
                  WHERE series_id = ?1 AND season = ?2 AND episode = ?3",
@@ -274,7 +275,8 @@ impl Library {
                 && let Some(date) = &e.air_date
             {
                 n = tx.execute(
-                    "UPDATE episode SET title = COALESCE(?3, title), overview = COALESCE(?4, overview),
+                    "UPDATE episode SET title = IIF(local, title, COALESCE(?3, title)),
+                         overview = IIF(local, overview, COALESCE(?4, overview)),
                          still_url = COALESCE(?5, still_url), runtime_min = COALESCE(?6, runtime_min),
                          season = COALESCE(season, ?7), episode = COALESCE(episode, ?8)
                      WHERE series_id = ?1 AND air_date = ?2 AND episode IS NULL",
@@ -346,6 +348,35 @@ impl Library {
         Ok(id)
     }
 
+    /// The owner's episode NFO: sets and keeps title, plot and air date.
+    pub fn apply_local_episode(
+        &self,
+        episode_id: i64,
+        title: Option<&str>,
+        plot: Option<&str>,
+        aired: Option<&str>,
+    ) -> Result<()> {
+        self.db.lock().execute(
+            "UPDATE episode SET title = COALESCE(?2, title), overview = COALESCE(?3, overview),
+                 air_date = COALESCE(?4, air_date), local = 1 WHERE id = ?1",
+            params![episode_id, title, plot, aired],
+        )?;
+        Ok(())
+    }
+
+    /// Present files of a series with their episode.
+    pub fn series_files(&self, series_id: i64) -> Result<Vec<(i64, PathBuf)>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT f.episode_id, f.path FROM file f JOIN episode e ON e.id = f.episode_id
+             WHERE e.series_id = ?1 AND f.missing = 0 ORDER BY f.path",
+        )?;
+        let rows = stmt.query_map([series_id], |r| {
+            Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn set_series_unmatched(&self, series_id: i64) -> Result<()> {
         self.db.lock().execute(
             "UPDATE series SET match_state = 'unmatched' WHERE id = ?1 AND match_state != 'manual'",
@@ -399,6 +430,18 @@ impl Library {
         Ok(self.db.lock().execute(
             "UPDATE series_job SET state = 'pending', attempts = 0, next_attempt = 0 WHERE provider = ?1",
             [provider],
+        )?)
+    }
+
+    /// Queues TMDB again for shows still running whose details are older
+    /// than `max_age_s` (S2.4: weekly). Returns how many.
+    pub fn requeue_running_shows(&self, max_age_s: i64) -> Result<usize> {
+        Ok(self.db.lock().execute(
+            "UPDATE series_job SET state = 'pending', attempts = 0, next_attempt = 0
+             WHERE provider = 'tmdb' AND state = 'done' AND series_id IN (
+                 SELECT id FROM series WHERE kind = 'shows' AND matched_at < ?1
+                   AND COALESCE(status, '') NOT IN ('Ended', 'Canceled'))",
+            [now() - max_age_s],
         )?)
     }
 

@@ -115,6 +115,50 @@ pub fn parse_tvshow_nfo(text: &str) -> Option<LocalSeries> {
     })
 }
 
+/// An episode NFO beside its video (`<stem>.nfo`, `<episodedetails>`). A
+/// file holding several episodes lists several; the first describes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LocalEpisode {
+    pub title: Option<String>,
+    pub plot: Option<String>,
+    /// YYYY-MM-DD.
+    pub aired: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct XmlEpisode {
+    title: Option<String>,
+    plot: Option<String>,
+    outline: Option<String>,
+    aired: Option<String>,
+    premiered: Option<String>,
+}
+
+pub fn parse_episode_nfo(text: &str) -> Option<LocalEpisode> {
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    let start = trimmed.find("<episodedetails")?;
+    let end = trimmed[start..].find("</episodedetails>")? + start + "</episodedetails>".len();
+    let xml: XmlEpisode = quick_xml::de::from_str(&trimmed[start..end]).ok()?;
+    let aired = clean(xml.aired)
+        .or(clean(xml.premiered))
+        .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-');
+    let local = LocalEpisode {
+        title: clean(xml.title),
+        plot: clean(xml.plot).or(clean(xml.outline)),
+        aired,
+    };
+    (local != LocalEpisode::default()).then_some(local)
+}
+
+/// The NFO beside an episode file, if any.
+pub fn read_episode(video: &Path) -> Option<LocalEpisode> {
+    std::fs::read_to_string(video.with_extension("nfo"))
+        .ok()
+        .as_deref()
+        .and_then(parse_episode_nfo)
+}
+
 /// Ids tagged in a folder name, as Jellyfin and Plex name them:
 /// `{tmdb-1399}`, `[tmdbid-1399]`, `{anilist-21}`, `{imdb-tt0944947}`.
 pub fn folder_tags(name: &str) -> LocalSeries {
@@ -208,6 +252,34 @@ mod tests {
         );
         assert_eq!(n.imdb_id.as_deref(), Some("tt11280740"));
         assert!(parse_tvshow_nfo("<movie><title>No</title></movie>").is_none());
+    }
+
+    #[test]
+    fn kodi_episode_nfo() {
+        let e = parse_episode_nfo(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<episodedetails>
+  <title>Good News About Hell</title>
+  <season>1</season><episode>1</episode>
+  <plot>Mark is promoted.</plot>
+  <aired>2022-02-17</aired>
+</episodedetails>
+<episodedetails><title>Half Loop</title></episodedetails>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (e.title.as_deref(), e.plot.as_deref(), e.aired.as_deref()),
+            (
+                Some("Good News About Hell"),
+                Some("Mark is promoted."),
+                Some("2022-02-17")
+            )
+        );
+        assert_eq!(
+            parse_episode_nfo("<episodedetails><aired>soon</aired></episodedetails>"),
+            None
+        );
+        assert_eq!(parse_episode_nfo("<tvshow><title>x</title></tvshow>"), None);
     }
 
     #[test]

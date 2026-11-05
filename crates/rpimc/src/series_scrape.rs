@@ -1,11 +1,11 @@
 //! Series matching: anime on AniList, TV shows on TMDB (series, then the
 //! seasons on disk for episode titles, plots and stills).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rpimc_library::{ArtKind, EpisodeMetadata, Origin, SeriesMetadata, SourceKind};
 use rpimc_scrape::anilist::{Media, TitleLanguage};
-use rpimc_scrape::anime_map::{Placed, place_cumulative};
+use rpimc_scrape::anime_map::{Placed, place_cumulative, unix_day};
 use rpimc_scrape::local_series::{self, LocalSeries};
 use rpimc_scrape::score::decide;
 use rpimc_scrape::tmdb::{TvDetails, TvEpisode};
@@ -66,6 +66,50 @@ async fn apply_local(
 }
 
 impl Scraper {
+    /// The 'local' job, run whenever a series' files change and without any
+    /// provider: its overrides and episode NFOs. A pinned id queues the
+    /// provider to fetch by it.
+    pub(crate) async fn read_local(&self, series_id: i64) -> Result<(), ProviderError> {
+        let lib = &self.library;
+        let (series_id, local) = apply_local(self, series_id).await?;
+        let (episodes, kind) = blocking(lib, move |l| {
+            let mut described = HashSet::new();
+            for (episode, path) in l.series_files(series_id)? {
+                if described.contains(&episode) {
+                    continue;
+                }
+                if let Some(e) = local_series::read_episode(&path) {
+                    l.apply_local_episode(
+                        episode,
+                        e.title.as_deref(),
+                        e.plot.as_deref(),
+                        e.aired.as_deref(),
+                    )?;
+                    described.insert(episode);
+                }
+            }
+            Ok((described.len(), l.series_query(series_id)?.kind))
+        })
+        .await
+        .map_err(local_err)?;
+        let pinned = match kind {
+            SourceKind::Anime => local.anilist_id.map(|_| "anilist"),
+            _ => local.tmdb_id.map(|_| "tmdb"),
+        };
+        if let Some(provider) = pinned {
+            let _ = blocking(lib, move |l| l.enqueue_series(series_id, provider)).await;
+        }
+        if !local.is_empty() || episodes > 0 {
+            info!(
+                series_id,
+                series = !local.is_empty(),
+                episodes,
+                "owner's metadata read"
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) async fn match_anime(&self, series_id: i64) -> Result<(), ProviderError> {
         let Some(anilist) = &self.anilist else {
             return Ok(());
@@ -348,6 +392,8 @@ pub fn show_metadata(d: &TvDetails) -> SeriesMetadata {
         first_air_date: d.first_air_date.clone(),
         certification: d.certification.clone(),
         score: d.vote_average,
+        next_episode: d.next_episode,
+        next_airing_at: d.next_air_date.as_deref().and_then(unix_day),
         ..Default::default()
     }
 }

@@ -37,6 +37,8 @@ pub struct Scraper {
 
 /// Ratings older than this are fetched again.
 const RATINGS_MAX_AGE_S: i64 = 30 * 24 * 3600;
+/// Running shows are fetched again after this long.
+const SHOW_MAX_AGE_S: i64 = 7 * 24 * 3600;
 /// Longest wait between retries of a network failure.
 const MAX_BACKOFF_S: i64 = 6 * 3600;
 
@@ -94,6 +96,12 @@ impl Scraper {
                         info!(provider, series = n, "new episodes aired: refreshing");
                     }
                 }
+                if let Ok(n) =
+                    blocking(&self.library, |l| l.requeue_running_shows(SHOW_MAX_AGE_S)).await
+                    && n > 0
+                {
+                    info!(shows = n, "weekly refresh of running shows");
+                }
                 self.refresh_anime_map().await;
                 last_airing = Some(tokio::time::Instant::now());
             }
@@ -112,6 +120,7 @@ impl Scraper {
             }
             let worked = self.batch(Queue::Films, "tmdb").await
                 + self.batch(Queue::Films, "omdb").await
+                + self.batch(Queue::Series, "local").await
                 + self.batch(Queue::Series, "anilist").await
                 + self.batch(Queue::Series, "tmdb").await;
             if worked == 0 {
@@ -128,6 +137,7 @@ impl Scraper {
         let enabled = match provider {
             "tmdb" => self.tmdb.is_some(),
             "anilist" => self.anilist.is_some(),
+            "local" => true,
             _ => self.omdb.is_some(),
         };
         if !enabled {
@@ -144,6 +154,7 @@ impl Scraper {
             let result = match (queue, provider) {
                 (Queue::Films, "tmdb") => self.match_film(job.movie_id).await,
                 (Queue::Films, _) => self.fetch_ratings(job.movie_id).await,
+                (Queue::Series, "local") => self.read_local(job.movie_id).await,
                 (Queue::Series, "anilist") => self.match_anime(job.movie_id).await,
                 (Queue::Series, _) => self.match_show(job.movie_id).await,
             };
@@ -174,8 +185,12 @@ impl Scraper {
             })
             .await
             .unwrap_or(0);
+            // The Movies page counts films still to match by "tmdb".
             let _ = self.events.send(Event::Matching {
-                provider: provider.into(),
+                provider: match queue {
+                    Queue::Films => provider.into(),
+                    Queue::Series => format!("series:{provider}"),
+                },
                 pending,
             });
         }
@@ -499,6 +514,7 @@ mod tests {
         "overview": "Mark leads a team.", "first_air_date": "2022-02-17", "status": "Returning Series",
         "vote_average": 8.4, "vote_count": 2000, "genres": [{"name": "Drama"}], "poster_path": "/sev.jpg",
         "seasons": [{"season_number": 1, "episode_count": 9}, {"season_number": 2, "episode_count": 10}],
+        "next_episode_to_air": {"season_number": 3, "episode_number": 1, "air_date": "2099-01-30"},
         "external_ids": {"imdb_id": "tt11280740"}}"#;
     const SEVERANCE_S1: &str = r#"{"episodes": [
         {"season_number": 1, "episode_number": 1, "name": "Good News About Hell", "overview": "Mark.",
@@ -781,6 +797,12 @@ mod tests {
             !asked.iter().any(|u| u.contains("s1e1.jpg")),
             "stills wait to be shown"
         );
+        assert_eq!(
+            (d.next_episode, d.next_airing_at),
+            (Some(1), Some(4_073_414_400))
+        );
+        // Still running: due again after a week (here, at once).
+        assert_eq!(s.library.requeue_running_shows(-10).unwrap(), 1);
     }
 
     #[tokio::test]
@@ -960,5 +982,43 @@ mod tests {
                 (Some(10), Some("Hello, Ms. Cobel".into()))
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_owners_files_apply_without_a_provider_and_stay() {
+        let mut s = setup("local-job", FOUND, 200, None);
+        let id = one_show(
+            &s,
+            "Sev",
+            &["Sev.S01E01.mkv", "Sev.S01E02.mkv"],
+            r#"{"title": "Severance (mine)", "tmdb_id": 95396}"#,
+        );
+        std::fs::write(
+            s.dir.join("shows/Sev/Sev.S01E01.nfo"),
+            "<episodedetails><title>My own title</title><plot>Mine.</plot></episodedetails>",
+        )
+        .unwrap();
+        // No provider at all: the local job still reads the owner's files.
+        let tmdb = s.scraper.tmdb.take();
+        assert_eq!(s.scraper.batch(Queue::Series, "tmdb").await, 0);
+        assert_eq!(s.scraper.batch(Queue::Series, "local").await, 1);
+        let d = s.library.series_detail(id).unwrap().unwrap();
+        assert_eq!(d.card.title, "Severance (mine)");
+        assert_eq!(
+            d.seasons[0].episodes[0].title.as_deref(),
+            Some("My own title")
+        );
+
+        // TMDB later fills what the owner left out and nothing else.
+        s.scraper.tmdb = tmdb;
+        assert_eq!(s.scraper.batch(Queue::Series, "tmdb").await, 1);
+        let d = s.library.series_detail(id).unwrap().unwrap();
+        let eps = &d.seasons[0].episodes;
+        assert_eq!(d.card.title, "Severance (mine)");
+        assert_eq!(
+            (eps[0].title.as_deref(), eps[0].overview.as_deref()),
+            (Some("My own title"), Some("Mine."))
+        );
+        assert!(eps[0].has_still, "the still still comes from TMDB");
     }
 }

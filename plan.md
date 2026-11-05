@@ -753,8 +753,22 @@ Local overrides and settings:
   the others (unset: English for an English `language`, else romaji);
   changing it re-titles every anime on the next start. The shipped sample
   config is now parsed by a test.
-- Not done: season and episode NFOs, `series.json` `id` (two same-titled
-  folders stay one series), and writing series.json back.
+- Episode NFOs (`<file>.nfo`, the first `<episodedetails>`): title, plot
+  and air date, kept from providers by `episode.local` (schema v10);
+  TMDB still adds the still and runtime.
+- Overrides no longer wait for a provider: a 'local' series job reads
+  them, queued by the scan for any series with new or changed files (and
+  once for every series by the migration); a pinned id queues the provider.
+  On neo the first pass over 172 series took 16 s; freya holds no NFOs or
+  series.json.
+- Shows: TMDB's next episode to air feeds the series page's airing label
+  and the hourly re-check once it has aired; running shows (not Ended or
+  Canceled) are fetched again weekly (S2.4).
+- Series jobs report as `series:<provider>` in `matching` events, so the
+  Movies page's count is films only.
+- Not done: season NFOs (nowhere to show a season's title or plot yet),
+  `series.json` `id` (two same-titled folders stay one series), and writing
+  series.json back.
 
 Left in M3: TMDB TV and anime titles against the real library (needs the
 key); collection folders ("Mobile Suit Gundam Complete Collection",

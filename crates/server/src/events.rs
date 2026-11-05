@@ -31,7 +31,9 @@ pub enum Event {
     Player {
         status: PlayerStatus,
     },
-    /// Films still waiting for a provider (0 when matching is done).
+    /// Items still waiting for a provider (0 when matching is done):
+    /// films under the provider's name ("tmdb"), series under
+    /// "series:<provider>".
     Matching {
         provider: String,
         pending: u32,

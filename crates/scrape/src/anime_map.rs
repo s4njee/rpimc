@@ -198,6 +198,11 @@ pub fn dates_agree(anilist: Option<&str>, tmdb: Option<&str>) -> bool {
     (a - t).abs() <= 60
 }
 
+/// Midnight UTC of a YYYY-MM-DD date, in Unix seconds.
+pub fn unix_day(date: &str) -> Option<i64> {
+    Some((days(date)? - days("1970-01-01")?) * 86_400)
+}
+
 /// Days since 0000-03-01 for a YYYY-MM-DD date (a YYYY-MM date counts from
 /// the 1st).
 fn days(date: &str) -> Option<i64> {
@@ -375,5 +380,7 @@ mod tests {
         );
         assert!(dates_agree(None, Some("2022-04-09")));
         assert!(dates_agree(Some("2024-02-28"), Some("2024-03-01")));
+        assert_eq!(unix_day("1970-01-02"), Some(86_400));
+        assert_eq!(unix_day("2026-11-04"), Some(1_793_750_400));
     }
 }
