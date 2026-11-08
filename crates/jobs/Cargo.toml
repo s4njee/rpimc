@@ -1,0 +1,21 @@
+[package]
+name = "rpimc-jobs"
+description = "The scrape queues worked through: films, shows and anime matched and filled in. Shared by rpimc and mpimc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rpimc-library.workspace = true
+rpimc-scrape.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }

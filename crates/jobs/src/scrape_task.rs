@@ -8,15 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::Event;
 use anyhow::Result;
 use rpimc_library::{ArtKind, Job, Library, MovieMetadata, Origin, RatingEntry};
 use rpimc_scrape::anilist::{AniList, TitleLanguage};
-use rpimc_scrape::nfo::{LocalMovie, find_movie_nfo, parse_movie_nfo};
+use rpimc_scrape::nfo::{LocalMovie, parse_movie_nfo};
 use rpimc_scrape::omdb::Omdb;
 use rpimc_scrape::score::decide;
 use rpimc_scrape::tmdb::{MovieDetails, Tmdb};
 use rpimc_scrape::{Http, ProviderError, image};
-use rpimc_server::Event;
 use tokio::sync::{Notify, broadcast};
 use tracing::{info, warn};
 
@@ -269,7 +269,14 @@ impl Scraper {
             .map_err(local_err)?;
         let mut movie_id = movie_id;
 
-        if let Some(local) = query.first_file.as_deref().and_then(read_nfo) {
+        let first_file = query.first_file.clone();
+        let local = match first_file {
+            Some(video) => blocking(lib, move |l| Ok(read_nfo(l, &video)))
+                .await
+                .map_err(local_err)?,
+            None => None,
+        };
+        if let Some(local) = local {
             let meta = local_metadata(&local);
             movie_id = blocking(lib, move |l| {
                 l.apply_metadata(movie_id, &meta, Origin::Local)
@@ -409,14 +416,27 @@ impl Scraper {
     }
 }
 
-fn read_nfo(video: &Path) -> Option<LocalMovie> {
-    let path = find_movie_nfo(video)?;
-    let text = std::fs::read_to_string(&path).ok()?;
-    let parsed = parse_movie_nfo(&text);
+/// The NFO beside `video` (`<stem>.nfo`, then `movie.nfo`), read through
+/// the library's `Vfs`, so it works on a share a phone reads itself.
+fn read_nfo(lib: &Library, video: &Path) -> Option<LocalMovie> {
+    let vfs = lib.vfs();
+    let (path, bytes) = nfo_candidates(video)
+        .into_iter()
+        .find_map(|p| vfs.read(&p).ok().map(|b| (p, b)))?;
+    let parsed = parse_movie_nfo(&String::from_utf8_lossy(&bytes));
     if parsed.is_none() {
         warn!(nfo = %path.display(), "ignoring an NFO that does not parse");
     }
     parsed
+}
+
+/// Where a film's NFO may be, in order (as `rpimc_scrape::nfo::find_movie_nfo`).
+fn nfo_candidates(video: &Path) -> Vec<PathBuf> {
+    let mut out = vec![video.with_extension("nfo")];
+    if let Some(dir) = video.parent() {
+        out.push(dir.join("movie.nfo"));
+    }
+    out
 }
 
 pub fn local_metadata(l: &LocalMovie) -> MovieMetadata {

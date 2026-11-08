@@ -1524,8 +1524,8 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
- "image",
  "rpimc-display",
+ "rpimc-jobs",
  "rpimc-library",
  "rpimc-player",
  "rpimc-scrape",
@@ -1547,6 +1547,20 @@ dependencies = [
  "drm",
  "rustix 1.1.6",
  "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rpimc-jobs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "rpimc-library",
+ "rpimc-scrape",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
 ]

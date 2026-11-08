@@ -1,8 +1,5 @@
-mod anime_scrape;
 mod config;
 mod library_task;
-mod scrape_task;
-mod series_scrape;
 mod shares_task;
 
 use std::io::IsTerminal;
@@ -144,14 +141,14 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
     let anilist = Arc::new(rpimc_scrape::anilist::AniList::new(http.clone()));
     let scrape_wake = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(
-        scrape_task::Scraper {
+        rpimc_jobs::Scraper {
             library: library.clone(),
             http: http.clone(),
             tmdb: tmdb.clone(),
             omdb,
             anilist: Some(anilist.clone()),
             anime_titles: config.scrape.anime_titles(),
-            events: events.clone(),
+            events: job_events(&events),
             wake: scrape_wake.clone(),
         }
         .run(),
@@ -198,6 +195,34 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
     tokio::spawn(async move { axum::serve(listener, app).await });
     info!(listen = %config.server.listen, web = %config.server.web_dir.display(), "serving");
     Ok(Running { state, display })
+}
+
+/// The scraper's events (rpimc-jobs, shared with mpimc), passed on to the
+/// UI's event stream.
+fn job_events(
+    events: &broadcast::Sender<rpimc_server::Event>,
+) -> broadcast::Sender<rpimc_jobs::Event> {
+    use rpimc_jobs::Event as Job;
+    use rpimc_server::Event;
+    let (tx, mut rx) = broadcast::channel(64);
+    let events = events.clone();
+    tokio::spawn(async move {
+        loop {
+            let e = match rx.recv().await {
+                Ok(e) => e,
+                Err(broadcast::error::RecvError::Lagged(_)) => Job::Library,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            let _ = events.send(match e {
+                Job::Library => Event::Library,
+                Job::Matching { provider, pending } => Event::Matching { provider, pending },
+                Job::ProviderProblem { provider, message } => {
+                    Event::ProviderProblem { provider, message }
+                }
+            });
+        }
+    });
+    tx
 }
 
 async fn wait_for_signal() -> Result<()> {

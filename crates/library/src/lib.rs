@@ -160,6 +160,12 @@ impl Library {
         self
     }
 
+    /// Where sources are read from (the local filesystem, unless
+    /// [`Library::with_vfs`] replaced it).
+    pub fn vfs(&self) -> &Arc<dyn Vfs> {
+        &self.vfs
+    }
+
     /// Makes the source table match the config: adds new paths and updates
     /// names and kinds. Sources dropped from the config keep their rows
     /// (and play state) until removed explicitly.
