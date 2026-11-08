@@ -14,8 +14,10 @@ mod scan;
 mod series;
 mod series_meta;
 mod series_scan;
+pub mod vfs;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
@@ -31,8 +33,10 @@ pub use probe::Probe;
 pub use scan::ScanStats;
 pub use series::{EpisodeEntry, Item, SeasonEntry, SeriesCard, SeriesDetail};
 pub use series_meta::{EpisodeMetadata, SeriesMetadata, SeriesQuery};
+pub use vfs::VfsEntry;
 
 use crate::db::Db;
+use crate::vfs::{LocalFs, Vfs};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "lowercase")]
@@ -120,6 +124,8 @@ pub struct PlayState {
 
 pub struct Library {
     db: Db,
+    /// Where sources (and local artwork) are read from.
+    vfs: Arc<dyn Vfs>,
     /// Scaled copies; safe to delete.
     art_cache: PathBuf,
     /// Downloaded originals; kept with the database.
@@ -131,6 +137,7 @@ impl Library {
     pub fn open(db_path: &Path, art_cache: PathBuf) -> Result<Self> {
         Ok(Self {
             db: Db::open(db_path)?,
+            vfs: Arc::new(LocalFs),
             art_cache,
             art_store: db_path.parent().unwrap_or(Path::new(".")).join("art"),
         })
@@ -139,9 +146,18 @@ impl Library {
     pub fn open_in_memory(art_cache: PathBuf) -> Result<Self> {
         Ok(Self {
             db: Db::open_in_memory()?,
+            vfs: Arc::new(LocalFs),
             art_store: art_cache.join("store"),
             art_cache,
         })
+    }
+
+    /// Reads sources through `vfs` instead of the local filesystem
+    /// (mpimc: SMB and NFS from a phone). Downloaded artwork and the cache
+    /// stay local, so `vfs` must read local paths too.
+    pub fn with_vfs(mut self, vfs: Arc<dyn Vfs>) -> Self {
+        self.vfs = vfs;
+        self
     }
 
     /// Makes the source table match the config: adds new paths and updates
@@ -222,9 +238,12 @@ impl Library {
         if source.origin == "zeroconf" && !is_mount_point(Path::new(&source.path)) {
             bail!("{} is not mounted", source.path);
         }
+        let root = Path::new(&source.path);
+        // Walk before taking the database: over a network this is the slow part.
+        let mut progress = progress;
+        let listing = vfs::Listing::new(self.vfs.walk(root, &mut progress)?);
         let mut conn = self.db.lock();
         let tx = conn.transaction()?;
-        let root = Path::new(&source.path);
         let rules: i64 = tx.query_row(
             "SELECT name_rules FROM source WHERE id = ?1",
             [source.id],
@@ -240,8 +259,8 @@ impl Library {
             )?;
         }
         let mut stats = match source.kind {
-            SourceKind::Movies => scan::scan_movies(&tx, source.id, root, reparse, progress)?,
-            kind => series_scan::scan_series(&tx, source.id, kind, root, reparse, progress)?,
+            SourceKind::Movies => scan::scan_movies(&tx, source.id, root, &listing, reparse)?,
+            kind => series_scan::scan_series(&tx, source.id, kind, root, &listing, reparse)?,
         };
         if reparse && source.kind != SourceKind::Movies {
             // Files may have moved between episodes: match and map again.
@@ -447,7 +466,7 @@ impl Library {
         &self,
         movie_id: i64,
         column: &str,
-        make: fn(&Path, &Path) -> Result<PathBuf>,
+        make: fn(&dyn Vfs, &Path, &Path) -> Result<PathBuf>,
     ) -> Result<Option<PathBuf>> {
         let src: Option<String> = self
             .db
@@ -460,7 +479,7 @@ impl Library {
             .optional()?
             .flatten();
         match src {
-            Some(src) => make(Path::new(&src), &self.art_cache).map(Some),
+            Some(src) => make(&*self.vfs, Path::new(&src), &self.art_cache).map(Some),
             None => Ok(None),
         }
     }
@@ -484,7 +503,7 @@ impl Library {
         let mut keep: std::collections::HashSet<PathBuf> =
             sources.iter().map(PathBuf::from).collect();
         for src in &sources {
-            for name in art::derived_names(Path::new(src)) {
+            for name in art::derived_names(&*self.vfs, Path::new(src)) {
                 keep.insert(self.art_cache.join(name));
             }
         }

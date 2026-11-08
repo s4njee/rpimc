@@ -246,7 +246,7 @@ impl Library {
         &self,
         id: i64,
         column: &str,
-        make: fn(&Path, &Path) -> Result<PathBuf>,
+        make: fn(&dyn crate::vfs::Vfs, &Path, &Path) -> Result<PathBuf>,
     ) -> Result<Option<PathBuf>> {
         let src: Option<String> = self
             .db
@@ -259,7 +259,7 @@ impl Library {
             .optional()?
             .flatten();
         match src {
-            Some(src) => make(Path::new(&src), &self.art_cache).map(Some),
+            Some(src) => make(&*self.vfs, Path::new(&src), &self.art_cache).map(Some),
             None => Ok(None),
         }
     }

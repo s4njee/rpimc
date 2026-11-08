@@ -6,11 +6,12 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result};
 use image::ImageFormat;
 use image::imageops::FilterType;
+
+use crate::vfs::Vfs;
 
 /// Card posters fit the 1080p layout with room for a focus scale-up.
 pub const CARD_W: u32 = 240;
@@ -50,15 +51,11 @@ impl Kind {
     }
 }
 
-fn name(kind: Kind, src: &Path) -> Result<String> {
-    let meta = std::fs::metadata(src).with_context(|| format!("reading {}", src.display()))?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
+fn name(vfs: &dyn Vfs, kind: Kind, src: &Path) -> Result<String> {
+    let meta = vfs.stat(src)?;
     let mut hasher = DefaultHasher::new();
-    (src, meta.len(), mtime).hash(&mut hasher);
+    // As u64, so names cached before the Vfs stay valid.
+    (src, meta.size, meta.mtime.max(0) as u64).hash(&mut hasher);
     Ok(format!(
         "{}-{:016x}.{}",
         kind.prefix(),
@@ -68,20 +65,21 @@ fn name(kind: Kind, src: &Path) -> Result<String> {
 }
 
 /// Cache file names every derivative of `src` would have (for sweeping).
-pub fn derived_names(src: &Path) -> Vec<String> {
+pub fn derived_names(vfs: &dyn Vfs, src: &Path) -> Vec<String> {
     [Kind::Card, Kind::Hero, Kind::Logo, Kind::Still]
         .into_iter()
-        .filter_map(|k| name(k, src).ok())
+        .filter_map(|k| name(vfs, k, src).ok())
         .collect()
 }
 
-fn derive(kind: Kind, src: &Path, cache_dir: &Path) -> Result<PathBuf> {
-    let out = cache_dir.join(name(kind, src)?);
+fn derive(vfs: &dyn Vfs, kind: Kind, src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    let out = cache_dir.join(name(vfs, kind, src)?);
     if out.is_file() {
         return Ok(out);
     }
     std::fs::create_dir_all(cache_dir)?;
-    let img = image::open(src).with_context(|| format!("decoding {}", src.display()))?;
+    let img = image::load_from_memory(&vfs.read(src)?)
+        .with_context(|| format!("decoding {}", src.display()))?;
     // Write then rename, so a concurrent request never serves half a file.
     let tmp = out.with_extension("tmp");
     match kind {
@@ -111,18 +109,18 @@ fn derive(kind: Kind, src: &Path, cache_dir: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
-pub fn card(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
-    derive(Kind::Card, src, cache_dir)
+pub fn card(vfs: &dyn Vfs, src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    derive(vfs, Kind::Card, src, cache_dir)
 }
 
-pub fn hero(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
-    derive(Kind::Hero, src, cache_dir)
+pub fn hero(vfs: &dyn Vfs, src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    derive(vfs, Kind::Hero, src, cache_dir)
 }
 
-pub fn logo(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
-    derive(Kind::Logo, src, cache_dir)
+pub fn logo(vfs: &dyn Vfs, src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    derive(vfs, Kind::Logo, src, cache_dir)
 }
 
-pub fn still(src: &Path, cache_dir: &Path) -> Result<PathBuf> {
-    derive(Kind::Still, src, cache_dir)
+pub fn still(vfs: &dyn Vfs, src: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    derive(vfs, Kind::Still, src, cache_dir)
 }

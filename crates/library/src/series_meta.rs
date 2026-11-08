@@ -520,7 +520,7 @@ impl Library {
 
     /// Records a downloaded still, scaled for the episode row.
     pub fn set_episode_still(&self, episode_id: i64, path: &Path) -> Result<PathBuf> {
-        let scaled = art::still(path, &self.art_cache)?;
+        let scaled = art::still(&*self.vfs, path, &self.art_cache)?;
         self.db.lock().execute(
             "UPDATE episode SET still = ?2 WHERE id = ?1",
             params![episode_id, path.to_string_lossy()],
@@ -531,7 +531,9 @@ impl Library {
     /// The still at row size, if downloaded.
     pub fn episode_still_card(&self, episode_id: i64) -> Result<Option<PathBuf>> {
         match self.episode_still(episode_id)?.0 {
-            Some(path) if path.is_file() => art::still(&path, &self.art_cache).map(Some),
+            Some(path) if path.is_file() => {
+                art::still(&*self.vfs, &path, &self.art_cache).map(Some)
+            }
             _ => Ok(None),
         }
     }

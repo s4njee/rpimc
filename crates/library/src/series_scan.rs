@@ -16,7 +16,8 @@ use crate::episodes::{
     EpisodeName, clean_title, parse_episode, season_after_title, season_folder, season_in_name,
 };
 use crate::names::{ParsedName, group_key, sort_title};
-use crate::scan::{ScanStats, mark_missing, now, walk_videos};
+use crate::scan::{ScanStats, mark_missing, now, videos};
+use crate::vfs::Listing;
 
 /// Where a file belongs, from its path and name.
 #[derive(Debug, PartialEq, Eq)]
@@ -101,10 +102,10 @@ pub(crate) fn scan_series(
     source_id: i64,
     kind: SourceKind,
     root: &Path,
+    listing: &Listing,
     reparse: bool,
-    progress: impl FnMut(u32),
 ) -> Result<ScanStats> {
-    let files = walk_videos(root, progress)?;
+    let files = videos(root, listing);
     let mut stats = ScanStats {
         files: files.len() as u32,
         ..Default::default()
@@ -262,7 +263,7 @@ pub(crate) fn scan_series(
         )?;
     }
     for series_id in &touched {
-        local_series_art(tx, *series_id, root)?;
+        local_series_art(tx, *series_id, root, listing)?;
     }
     stats.titles = touched.len() as u32;
     Ok(stats)
@@ -270,7 +271,12 @@ pub(crate) fn scan_series(
 
 /// poster.jpg / folder.jpg / fanart.jpg in any of the series' own folders
 /// (a show split over season folders may keep them in just one) win.
-fn local_series_art(tx: &Transaction<'_>, series_id: i64, root: &Path) -> Result<()> {
+fn local_series_art(
+    tx: &Transaction<'_>,
+    series_id: i64,
+    root: &Path,
+    listing: &Listing,
+) -> Result<()> {
     let mut stmt = tx.prepare(
         "SELECT DISTINCT f.path FROM file f JOIN episode e ON e.id = f.episode_id
          WHERE e.series_id = ?1 AND f.missing = 0",
@@ -295,7 +301,7 @@ fn local_series_art(tx: &Transaction<'_>, series_id: i64, root: &Path) -> Result
                     ["jpg", "jpeg", "png", "webp"].map(|ext| dir.join(format!("{n}.{ext}")))
                 })
             })
-            .find(|p| p.is_file())
+            .find(|p| listing.is_file(p))
             .map(|p| p.to_string_lossy().into_owned())
     };
     tx.execute(

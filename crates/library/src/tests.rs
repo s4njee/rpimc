@@ -941,3 +941,112 @@ fn folded_episodes_stay_folded_and_the_anime_map_round_trips() {
         "a new list replaces the old"
     );
 }
+
+/// A share as mpimc sees it: paths are URLs, nothing is on the local disk.
+#[derive(Default)]
+struct MemVfs {
+    files: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<u8>>>,
+}
+
+impl MemVfs {
+    fn put(&self, path: &str, bytes: &[u8]) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from(path), bytes.to_vec());
+    }
+    fn entry(path: &Path, bytes: &[u8]) -> VfsEntry {
+        VfsEntry {
+            path: path.to_path_buf(),
+            size: bytes.len() as u64,
+            mtime: 1,
+        }
+    }
+}
+
+impl vfs::Vfs for MemVfs {
+    fn walk(&self, root: &Path, progress: &mut dyn FnMut(u32)) -> Result<Vec<VfsEntry>> {
+        let files = self.files.lock().unwrap();
+        let out: Vec<_> = files
+            .iter()
+            .filter(|(p, _)| p.starts_with(root) && *p != root)
+            .map(|(p, b)| Self::entry(p, b))
+            .collect();
+        anyhow::ensure!(!out.is_empty(), "no such share: {}", root.display());
+        progress(out.len() as u32);
+        Ok(out)
+    }
+    fn stat(&self, path: &Path) -> Result<VfsEntry> {
+        let files = self.files.lock().unwrap();
+        let bytes = files.get(path).context("not found")?;
+        Ok(Self::entry(path, bytes))
+    }
+    fn read(&self, path: &Path) -> Result<Vec<u8>> {
+        self.files
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
+            .context("not found")
+    }
+}
+
+#[test]
+fn scans_through_a_remote_vfs() {
+    let dir = std::env::temp_dir().join(format!("rpimc-lib-vfs-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let share = Arc::new(MemVfs::default());
+    let mut png = Vec::new();
+    image::RgbImage::new(500, 750)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let root = "nfs://freya/mnt/raid6/movies";
+    share.put(&format!("{root}/Arrival (2016)/Arrival (2016).mkv"), b"a");
+    share.put(&format!("{root}/Arrival (2016)/poster.png"), &png);
+    share.put(&format!("{root}/Arrival (2016)/Arrival-trailer.mkv"), b"t");
+    share.put(&format!("{root}/The.Matrix.1999.1080p.BluRay.mkv"), b"b");
+    share.put(&format!("{root}/Empty (2001).mkv"), b"");
+
+    let lib = Library::open_in_memory(dir.join("art"))
+        .unwrap()
+        .with_vfs(share.clone());
+    let source = lib
+        .sync_sources(&[SourceConfig {
+            name: "freya".into(),
+            path: root.into(),
+            kind: SourceKind::Movies,
+        }])
+        .unwrap()
+        .remove(0);
+    let stats = lib.scan(&source, |_| {}).unwrap();
+    assert_eq!((stats.files, stats.new, stats.titles), (2, 2, 2));
+    let movies = lib.movies().unwrap();
+    let arrival = movies.iter().find(|m| m.title == "Arrival").unwrap();
+    assert!(arrival.has_poster);
+    let files = lib.movie_files(arrival.id).unwrap();
+    assert!(
+        files[0].path.starts_with("nfs://freya/"),
+        "{}",
+        files[0].path
+    );
+
+    // The poster is read through the Vfs and scaled into the local cache.
+    let card = lib.card_poster(arrival.id).unwrap().unwrap();
+    let img = image::open(&card).unwrap();
+    assert_eq!((img.width(), img.height()), (art::CARD_W, art::CARD_H));
+
+    // A share that answers nothing fails the scan; the films stay.
+    let gone = Library::open_in_memory(dir.join("art2"))
+        .unwrap()
+        .with_vfs(Arc::new(MemVfs::default()));
+    let s = gone
+        .sync_sources(&[SourceConfig {
+            name: "freya".into(),
+            path: root.into(),
+            kind: SourceKind::Movies,
+        }])
+        .unwrap()
+        .remove(0);
+    assert!(gone.scan(&s, |_| {}).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}

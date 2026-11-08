@@ -8,16 +8,16 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Serialize;
 use ts_rs::TS;
-use walkdir::WalkDir;
 
 use crate::names::{
     VIDEO_EXTENSIONS, group_key, inside_disc_tree, parse_movie_name, should_ignore, sort_title,
     stack_part, version_stem,
 };
+use crate::vfs::Listing;
 
 #[derive(Clone, Debug, Default, Serialize, TS)]
 #[ts(export)]
@@ -50,9 +50,6 @@ pub(crate) fn now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Walks `root` and returns the films' files. Errors on unreadable entries
-/// are skipped; an unreadable root fails the whole walk, so a dead share
-/// never marks the library missing.
 /// A video file on disk.
 pub(crate) struct VideoFile {
     pub path: PathBuf,
@@ -60,57 +57,36 @@ pub(crate) struct VideoFile {
     pub mtime: i64,
 }
 
-/// Every playable video under `root`: no junk (samples, trailers, extras),
-/// no disc trees, nothing empty. An unreadable root fails the whole walk, so
-/// a dead share never marks the library missing.
-pub(crate) fn walk_videos(root: &Path, mut progress: impl FnMut(u32)) -> Result<Vec<VideoFile>> {
-    std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
-    let mut found = Vec::new();
-    let mut visited = 0u32;
-    for entry in WalkDir::new(root).follow_links(true).into_iter().flatten() {
-        visited += 1;
-        if visited.is_multiple_of(250) {
-            progress(visited);
-        }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let path = entry.path();
-        let video = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
-        if !video
-            || should_ignore(path.strip_prefix(root).unwrap_or(path))
-            || inside_disc_tree(path)
-        {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        // Zero-length files (placeholders, interrupted copies) cannot play.
-        // One emptied later counts as gone.
-        if meta.len() == 0 {
-            continue;
-        }
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        found.push(VideoFile {
-            path: path.to_path_buf(),
-            size: meta.len() as i64,
-            mtime,
-        });
-    }
-    progress(visited);
-    Ok(found)
+/// Every playable video in a walk: no junk (samples, trailers, extras), no
+/// disc trees, nothing empty.
+pub(crate) fn videos(root: &Path, listing: &Listing) -> Vec<VideoFile> {
+    listing
+        .files
+        .iter()
+        .filter(|f| {
+            let path = f.path.as_path();
+            let video = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
+            // Zero-length files (placeholders, interrupted copies) cannot
+            // play. One emptied later counts as gone.
+            video
+                && f.size > 0
+                && !should_ignore(path.strip_prefix(root).unwrap_or(path))
+                && !inside_disc_tree(path)
+        })
+        .map(|f| VideoFile {
+            path: f.path.clone(),
+            size: f.size as i64,
+            mtime: f.mtime,
+        })
+        .collect()
 }
 
 /// Films' files under `root`, with what their names say.
-fn walk(root: &Path, progress: impl FnMut(u32)) -> Result<Vec<Found>> {
-    Ok(walk_videos(root, progress)?
+fn walk(root: &Path, listing: &Listing) -> Vec<Found> {
+    videos(root, listing)
         .into_iter()
         .map(|v| {
             let stem = v
@@ -149,7 +125,7 @@ fn walk(root: &Path, progress: impl FnMut(u32)) -> Result<Vec<Found>> {
                 mtime: v.mtime,
             }
         })
-        .collect())
+        .collect()
 }
 
 /// Marks every file of `source_id` the walk did not see as missing; returns
@@ -181,10 +157,10 @@ pub(crate) fn scan_movies(
     tx: &Transaction<'_>,
     source_id: i64,
     root: &Path,
+    listing: &Listing,
     reparse: bool,
-    progress: impl FnMut(u32),
 ) -> Result<ScanStats> {
-    let found = walk(root, progress)?;
+    let found = walk(root, listing);
     let mut stats = ScanStats {
         files: found.len() as u32,
         ..Default::default()
@@ -274,7 +250,7 @@ pub(crate) fn scan_movies(
     stats.missing = mark_missing(tx, source_id, &seen)?;
 
     for movie_id in &touched_movies {
-        refresh_local_art(tx, *movie_id, root)?;
+        refresh_local_art(tx, *movie_id, root, listing)?;
     }
     stats.titles = touched_movies.len() as u32;
     Ok(stats)
@@ -283,7 +259,12 @@ pub(crate) fn scan_movies(
 /// Artwork beside the files always wins (plan.md 4.6): `<file>-poster.jpg`,
 /// `<file>.jpg`, then `poster.jpg`/`folder.jpg` when the film has a folder of
 /// its own (never the source root, which holds everyone's files).
-fn refresh_local_art(tx: &Transaction<'_>, movie_id: i64, root: &Path) -> Result<()> {
+fn refresh_local_art(
+    tx: &Transaction<'_>,
+    movie_id: i64,
+    root: &Path,
+    listing: &Listing,
+) -> Result<()> {
     let mut stmt =
         tx.prepare("SELECT path FROM file WHERE movie_id = ?1 AND missing = 0 ORDER BY part")?;
     let files: Vec<PathBuf> = stmt
@@ -300,13 +281,13 @@ fn refresh_local_art(tx: &Transaction<'_>, movie_id: i64, root: &Path) -> Result
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
-    let alone = dir != root && folder_holds_one_film(dir, &files);
+    let alone = dir != root && folder_holds_one_film(listing, dir, &files);
 
     let pick = |names: &[String]| {
         names
             .iter()
             .flat_map(|n| ["jpg", "jpeg", "png", "webp"].map(|ext| dir.join(format!("{n}.{ext}"))))
-            .find(|p| p.is_file())
+            .find(|p| listing.is_file(p))
             .map(|p| p.to_string_lossy().into_owned())
     };
     let mut poster_names = vec![format!("{stem}-poster"), stem.to_owned()];
@@ -322,16 +303,12 @@ fn refresh_local_art(tx: &Transaction<'_>, movie_id: i64, root: &Path) -> Result
     Ok(())
 }
 
-fn folder_holds_one_film(dir: &Path, film_files: &[PathBuf]) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().all(|e| {
-        let p = e.path();
+fn folder_holds_one_film(listing: &Listing, dir: &Path, film_files: &[PathBuf]) -> bool {
+    listing.files_in(dir).all(|p| {
         let video = p
             .extension()
             .and_then(|x| x.to_str())
             .is_some_and(|x| VIDEO_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str()));
-        !video || film_files.contains(&p) || should_ignore(&p)
+        !video || film_files.iter().any(|f| f == p) || should_ignore(p)
     })
 }
