@@ -5,6 +5,7 @@
 //! TypeScript into `web/src/api/generated/`.
 
 mod events;
+mod files;
 mod library;
 
 use std::path::Path;
@@ -19,6 +20,7 @@ use rpimc_player::{Player, PlayerStatus};
 use rpimc_scrape::Http;
 use rpimc_scrape::anilist::{AniList, TitleLanguage};
 use rpimc_scrape::tmdb::Tmdb;
+use rpimc_shares::Network;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tower_http::services::{ServeDir, ServeFile};
@@ -47,6 +49,7 @@ pub struct AppState {
     /// Fetches episode stills when first shown.
     http: Arc<dyn Http>,
     scrape_wake: Arc<Notify>,
+    network: Option<Arc<Network>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -92,6 +95,8 @@ pub struct Services {
     pub http: Arc<dyn Http>,
     /// Tells the scraper a film was queued.
     pub scrape_wake: Arc<Notify>,
+    /// Shares to browse; None with discovery turned off.
+    pub network: Option<Arc<Network>>,
 }
 
 impl AppState {
@@ -106,6 +111,7 @@ impl AppState {
             anime_titles,
             http,
             scrape_wake,
+            network,
         } = services;
         let player_status = events::forward_player(&player, events.clone());
         Arc::new(Self {
@@ -123,6 +129,7 @@ impl AppState {
             anime_titles,
             http,
             scrape_wake,
+            network,
         })
     }
 
@@ -142,6 +149,7 @@ pub fn router(state: Arc<AppState>, web_dir: &Path) -> Router {
         .route("/api/bench", post(bench))
         .route("/api/events", get(events::stream))
         .merge(library::routes())
+        .merge(files::routes())
         .fallback_service(ui)
         .with_state(state)
 }

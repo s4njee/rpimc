@@ -11,13 +11,15 @@ use ts_rs::TS;
 use crate::scan::now;
 use crate::{Library, MovieFile, PlayState, SourceKind, art};
 
-/// Something that plays: a film or an episode.
+/// Something that plays: a film, an episode, or a file opened from a share's
+/// folders that the library does not hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", content = "id", rename_all = "lowercase")]
 #[ts(export)]
 pub enum Item {
     Movie(#[ts(type = "number")] i64),
     Episode(#[ts(type = "number")] i64),
+    File(#[ts(type = "number")] i64),
 }
 
 /// One series in the Shows or Anime grid.
@@ -268,6 +270,7 @@ impl Library {
     pub fn item_title(&self, item: Item) -> Result<String> {
         match item {
             Item::Movie(id) => self.movie_title(id),
+            Item::File(id) => self.loose_title(id),
             Item::Episode(id) => {
                 let conn = self.db.lock();
                 let (series, season, episode, title): (String, Option<u32>, Option<u32>, Option<String>) = conn
@@ -300,6 +303,7 @@ impl Library {
     pub fn item_files(&self, item: Item) -> Result<Vec<MovieFile>> {
         match item {
             Item::Movie(id) => self.movie_files(id),
+            Item::File(id) => self.loose_files(id),
             Item::Episode(id) => {
                 let conn = self.db.lock();
                 let mut stmt = conn.prepare(
@@ -324,6 +328,7 @@ impl Library {
     pub fn item_playstate(&self, item: Item) -> Result<PlayState> {
         match item {
             Item::Movie(id) => self.playstate(id),
+            Item::File(id) => self.loose_playstate(id),
             Item::Episode(id) => Ok(self
                 .db
                 .lock()
@@ -345,6 +350,7 @@ impl Library {
     ) -> Result<()> {
         match item {
             Item::Movie(id) => self.save_progress(id, position_s, duration_s),
+            Item::File(id) => self.save_loose_progress(id, position_s, duration_s),
             Item::Episode(id) => {
                 self.db.lock().execute(
                     "INSERT INTO episode_playstate (episode_id, position_s, duration_s, last_played) VALUES (?1, ?2, ?3, ?4)
@@ -360,6 +366,7 @@ impl Library {
     pub fn set_item_watched(&self, item: Item, watched: bool) -> Result<()> {
         match item {
             Item::Movie(id) => self.set_watched(id, watched),
+            Item::File(id) => self.set_loose_watched(id, watched),
             Item::Episode(id) => {
                 let conn = self.db.lock();
                 if watched {

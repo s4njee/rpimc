@@ -775,3 +775,24 @@ key); collection folders ("Mobile Suit Gundam Complete Collection",
 "Studio Ghibli") merge into one series until matched or split by
 series.json; anime films (Akira) show as one-episode series until AniList
 says they are films.
+
+### Files: browse a server's folders — 2026-12-29
+
+- Files in the rail lists every share zeroconf found (not only those named
+  movies, tv or anime), mounts one when it is opened, and browses its folders
+  (folders first, natural order, windowed rows). Any video plays, resumes and
+  toggles watched (W).
+- A file the library also holds plays as its film or episode, even through
+  another export (`/mnt/raid6/movies/x` and the `movies` share), so resume and
+  watched agree. Other files keep theirs in `loose_file` (schema v11).
+- `rpimc_shares::Network` holds the found shares and does the mounting.
+  Paths from the API must stay inside the share, links included.
+- Discovery retries after 5 s, doubling up to `every_minutes`, while it finds
+  nothing or a mount fails: at power-on the network or the server may be
+  late. Opening Files searches at once.
+- Fixed: the movie and series grids and the series page lost focus whenever
+  the library refreshed, so after every episode.
+- Tested on a desktop with Avahi and bind mounts standing in for NFS. Still
+  to check on neo: the real NFS mount of `/mnt/raid6`, and power-on to menu.
+- Not done: two exports of one server with the same last folder name share a
+  mount point, so only the first is shown (logged).

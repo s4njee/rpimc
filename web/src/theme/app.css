@@ -504,3 +504,54 @@ kbd {
 .episode.focused .episode-overview { color: var(--ink-body); }
 .episode.focused .episode-action { display: block; }
 .episode.watched:not(.focused) .episode-title { color: var(--ink-body); }
+
+/* files: shares and folders on the network */
+
+.files-head { max-width: 1400px; }
+.files-head h1, .files-head .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.files-head h1 { line-height: 1.15; }
+.files-viewport { flex: 1; min-height: 0; overflow: hidden; margin: 34px -8px 72px; padding: 0 8px; }
+.files-list { position: relative; transition: transform 220ms cubic-bezier(0.2, 0.7, 0.2, 1); will-change: transform; }
+.file-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 76px;
+  padding: 0 24px;
+  border-radius: 14px;
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.file-icon { flex: none; width: 32px; text-align: center; font-size: 24px; color: var(--ink-muted); }
+/* Drawn, so it does not depend on the Pi having a font with a folder in it. */
+.folder-glyph {
+  display: inline-block;
+  width: 1.1em;
+  height: 0.85em;
+  background: currentColor;
+  clip-path: polygon(0 0, 40% 0, 52% 18%, 100% 18%, 100% 100%, 0 100%);
+}
+.file-name { flex: 1; min-width: 0; font-size: 27px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-row.seen .file-name { color: var(--ink-muted); }
+.file-seen { font-size: 24px; font-weight: 800; color: var(--accent-text); }
+.file-meta { flex: none; font-size: 22px; font-weight: 500; color: var(--ink-muted); }
+.file-action {
+  display: none;
+  flex: none;
+  padding: 10px 22px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 22px;
+  font-weight: 700;
+}
+.file-row .progress { left: 0; right: 0; bottom: 0; height: 5px; border-radius: 0; }
+.file-row .progress > div { border-radius: 0; }
+.file-row.focused { background: var(--accent-surface); border-color: var(--accent-surface-border); }
+.file-row.focused .file-icon { color: var(--accent-text); }
+.file-row.focused .file-action { display: block; }
+.files-actions { display: flex; gap: 14px; margin-top: 30px; }

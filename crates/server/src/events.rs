@@ -28,6 +28,8 @@ pub enum Event {
     },
     /// Movies changed (new, gone, probed or play state): refetch the list.
     Library,
+    /// The shares found on the network changed.
+    Shares,
     Player {
         status: PlayerStatus,
     },

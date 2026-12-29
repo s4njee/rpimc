@@ -6,34 +6,54 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rpimc_library::{Library, SourceKind, is_mount_point};
-use rpimc_shares::{Kind, Share, choose, discover::discover};
-use tokio::process::Command;
-use tokio::sync::mpsc;
+use rpimc_library::{Library, SourceKind};
+use rpimc_server::Event;
+use rpimc_shares::{Kind, Network, Share, choose, discover::discover};
+use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn};
 
 pub struct SharesTask {
     pub library: Arc<Library>,
+    /// Where the found shares are kept, for the Files screen too.
+    pub network: Arc<Network>,
+    pub events: broadcast::Sender<Event>,
     /// Asks the library task to scan when a share appears.
     pub rescan: mpsc::Sender<()>,
     pub every: Duration,
-    pub helper: PathBuf,
 }
 
-/// How long a mount may take before the server counts as unreachable.
-const MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The first wait after a round that found nothing or could not mount
+/// something; it doubles up to `every`. At power-on the network, or the
+/// server, is often a few seconds behind rpimc.
+const RETRY: Duration = Duration::from_secs(5);
 
 impl SharesTask {
     pub async fn run(self) {
+        let mut retry = RETRY;
         loop {
-            self.round().await;
-            tokio::time::sleep(self.every).await;
+            let wait = if self.round().await {
+                retry = RETRY;
+                self.every
+            } else {
+                let wait = retry.min(self.every);
+                retry = (retry * 2).min(self.every);
+                wait
+            };
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = self.network.search_requested() => {}
+            }
         }
     }
 
-    async fn round(&self) {
+    /// Returns whether shares were found and every library mounted.
+    async fn round(&self) -> bool {
         let shares = discover().await;
-        let chosen = choose(&shares);
+        if self.network.set_found(&shares) {
+            let _ = self.events.send(Event::Shares);
+        }
+        let mut complete = !shares.is_empty();
+        let chosen = choose(&self.network.shares());
         info!(
             found = shares.len(),
             libraries = chosen.len(),
@@ -42,9 +62,10 @@ impl SharesTask {
         let mut changed = false;
         for (share, kind) in chosen {
             let target = PathBuf::from(share.mount_point());
-            let was_mounted = is_mount_point(&target);
-            if !was_mounted && let Err(e) = self.mount(&share).await {
+            let was_mounted = self.network.is_mounted(&share);
+            if let Err(e) = self.network.mount(&share).await {
                 warn!(share = %share.remote, host = %share.host, error = %e, "mount failed");
+                complete = false;
                 continue;
             }
             let lib = self.library.clone();
@@ -73,21 +94,7 @@ impl SharesTask {
         if changed {
             let _ = self.rescan.try_send(());
         }
-    }
-
-    async fn mount(&self, share: &Share) -> Result<(), String> {
-        let out = Command::new("sudo")
-            .arg("-n")
-            .arg(&self.helper)
-            .args(["mount", share.protocol.as_str(), &share.host, &share.remote])
-            .kill_on_drop(true)
-            .output();
-        match tokio::time::timeout(MOUNT_TIMEOUT, out).await {
-            Ok(Ok(out)) if out.status.success() => Ok(()),
-            Ok(Ok(out)) => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
-            Ok(Err(e)) => Err(format!("running sudo: {e}")),
-            Err(_) => Err("timed out".into()),
-        }
+        complete
     }
 }
 

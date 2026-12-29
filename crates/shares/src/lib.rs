@@ -9,6 +9,9 @@
 
 pub mod check;
 pub mod discover;
+mod network;
+
+pub use network::{Network, Remote};
 
 use serde::Serialize;
 use ts_rs::TS;
@@ -72,6 +75,11 @@ impl Share {
         }
     }
 
+    /// Names it in the API and below the mount root: "freya-local/raid6".
+    pub fn id(&self) -> String {
+        format!("{}/{}", check::slug(&self.host), check::slug(&self.name))
+    }
+
     /// Where `rpimc-mount` mounts it (the helper computes the same).
     pub fn mount_point(&self) -> String {
         check::mount_point(&self.host, &self.name)
@@ -93,11 +101,10 @@ pub fn guess_kind(name: &str) -> Option<Kind> {
     }
 }
 
-/// The shares to use: those whose names give a kind, NFS preferred over an
-/// SMB share of the same name on the same host (faster on Linux, no
-/// password), each name once per host.
-pub fn choose(shares: &[Share]) -> Vec<(Share, Kind)> {
-    let mut chosen: Vec<(Share, Kind)> = Vec::new();
+/// Each mount point once, by host then name: NFS is preferred over an SMB
+/// share of the same name on the same host (faster on Linux, no password).
+pub fn distinct(shares: &[Share]) -> Vec<Share> {
+    let mut kept: Vec<Share> = Vec::new();
     let mut ordered: Vec<&Share> = shares.iter().collect();
     ordered.sort_by_key(|s| {
         (
@@ -107,15 +114,20 @@ pub fn choose(shares: &[Share]) -> Vec<(Share, Kind)> {
         )
     });
     for share in ordered {
-        let Some(kind) = share.kind() else { continue };
-        let taken = chosen
-            .iter()
-            .any(|(c, _)| c.host == share.host && c.mount_point() == share.mount_point());
-        if !taken {
-            chosen.push((share.clone(), kind));
+        if !kept.iter().any(|k| k.mount_point() == share.mount_point()) {
+            kept.push(share.clone());
         }
     }
-    chosen
+    kept.sort_by_key(|s| (s.host.clone(), s.name.to_lowercase()));
+    kept
+}
+
+/// The shares to use as library sources: those whose names give a kind.
+pub fn choose(shares: &[Share]) -> Vec<(Share, Kind)> {
+    distinct(shares)
+        .into_iter()
+        .filter_map(|s| s.kind().map(|kind| (s, kind)))
+        .collect()
 }
 
 #[cfg(test)]

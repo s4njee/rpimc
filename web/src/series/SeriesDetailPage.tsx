@@ -101,6 +101,10 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
         setSeasonIndex(s);
         setFocusIndex(e);
         focusRow(e);
+      } else if (!fixing() && !nav.current?.isConnected) {
+        // The rows were replaced (an episode just played, say), the focused
+        // one with them.
+        focusRow(focusIndex());
       }
     } catch {
       props.onClose();

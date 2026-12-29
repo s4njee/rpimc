@@ -5,6 +5,7 @@ use axum::http::{Request, StatusCode};
 use rpimc_display::{CageConfig, DisplayMode, Supervisor};
 use rpimc_library::{SourceConfig, SourceKind};
 use rpimc_player::PlayerConfig;
+use rpimc_shares::{Protocol, Share};
 use tokio::sync::{broadcast, mpsc};
 use tower::ServiceExt;
 
@@ -37,6 +38,18 @@ fn app(name: &str) -> TestApp {
     std::fs::write(dir.join("tv/Frieren/Frieren.S01E01.mkv"), b"1").unwrap();
     std::fs::write(dir.join("tv/Frieren/Frieren.S01E02.mkv"), b"2").unwrap();
 
+    // freya's /mnt/raid6, and its movies folder exported on its own too.
+    let raid = dir.join("net/freya-local/raid6");
+    std::fs::create_dir_all(raid.join("movies")).unwrap();
+    std::fs::create_dir_all(raid.join("lost+found")).unwrap();
+    std::fs::write(raid.join("movies/Paprika (2006).mkv"), b"a").unwrap();
+    std::fs::write(raid.join("Clip 10.mkv"), b"c").unwrap();
+    std::fs::write(raid.join("Clip 2.mkv"), b"c").unwrap();
+    std::fs::write(raid.join("empty.mkv"), b"").unwrap();
+    std::fs::write(raid.join("notes.txt"), b"n").unwrap();
+    std::fs::create_dir_all(dir.join("net/freya-local/movies")).unwrap();
+    std::fs::write(dir.join("net/freya-local/movies/Paprika (2006).mkv"), b"a").unwrap();
+
     let library = Arc::new(Library::open_in_memory(dir.join("art")).unwrap());
     let sources = library
         .sync_sources(&[
@@ -49,6 +62,11 @@ fn app(name: &str) -> TestApp {
                 name: "TV".into(),
                 path: dir.join("tv"),
                 kind: SourceKind::Shows,
+            },
+            SourceConfig {
+                name: "movies on freya".into(),
+                path: dir.join("net/freya-local/movies"),
+                kind: SourceKind::Movies,
             },
         ])
         .unwrap();
@@ -69,6 +87,13 @@ fn app(name: &str) -> TestApp {
         anime_titles: Default::default(),
         http: Arc::new(rpimc_scrape::Replay::new(dir.join("fixtures"))),
         scrape_wake: Default::default(),
+        network: Some(Arc::new(Network::unmounted(
+            dir.join("net"),
+            &[
+                Share::new("freya.local", Protocol::Nfs, "/mnt/raid6"),
+                Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/movies"),
+            ],
+        ))),
     };
     let state = AppState::new("test-host".into(), "none".into(), services);
     let router = router(state.clone(), &dir.join("web"));
@@ -244,4 +269,78 @@ async fn shows_series_and_episode_watched() {
     let (_, detail) = get_json(&app, &format!("/api/series/{id}")).await;
     assert_eq!(detail["seasons"][0]["episodes"][0]["watched"], true);
     assert_eq!(detail["card"]["unwatched"], 1);
+}
+
+async fn post_status(app: &TestApp, path: &str, body: &str) -> StatusCode {
+    let request = post_json(path, body);
+    app.router.clone().oneshot(request).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn shares_are_listed_and_browsed() {
+    let app = app("browse");
+    let (status, body) = get_json(&app, "/api/files/shares").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["searching"], false);
+    let raid = &body["shares"][0];
+    assert_eq!(
+        (&raid["id"], &raid["server"], &raid["remote"]),
+        (
+            &"freya-local/raid6".into(),
+            &"freya".into(),
+            &"/mnt/raid6".into()
+        )
+    );
+
+    let (status, top) = get_json(&app, "/api/files/list?share=freya-local/raid6").await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<&str> = top["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["movies", "Clip 2.mkv", "Clip 10.mkv"]);
+    assert_eq!(top["empty_videos"], 1);
+
+    for bad in [
+        "share=freya-local/raid6&path=..",
+        "share=freya-local/raid6&path=/etc",
+        "share=nope/raid6",
+    ] {
+        let (status, _) = get_json(&app, &format!("/api/files/list?{bad}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_browsed_file_shares_the_librarys_play_state() {
+    let app = app("browse-state");
+    let film = r#"{"share":"freya-local/raid6","path":"movies/Paprika (2006).mkv","watched":true}"#;
+    assert_eq!(
+        post_status(&app, "/api/files/watched", film).await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, movies) = get_json(&app, "/api/movies").await;
+    let paprika = movies.as_array().unwrap();
+    let paprika = paprika.iter().find(|m| m["title"] == "Paprika").unwrap();
+    assert_eq!(paprika["watched"], true, "the film's card is watched too");
+    let (_, dir) = get_json(&app, "/api/files/list?share=freya-local/raid6&path=movies").await;
+    assert_eq!(dir["entries"][0]["watched"], true);
+
+    // A file no source holds keeps its own.
+    let clip = r#"{"share":"freya-local/raid6","path":"Clip 2.mkv","watched":true}"#;
+    assert_eq!(
+        post_status(&app, "/api/files/watched", clip).await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, top) = get_json(&app, "/api/files/list?share=freya-local/raid6").await;
+    assert_eq!(top["entries"][1]["watched"], true);
+    assert_eq!(top["entries"][2]["watched"], false);
+
+    let notes = r#"{"share":"freya-local/raid6","path":"notes.txt"}"#;
+    assert_eq!(
+        post_status(&app, "/api/files/play", notes).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 }
