@@ -1629,6 +1629,7 @@ dependencies = [
  "rpimc-library",
  "rpimc-player",
  "rpimc-scrape",
+ "rpimc-shares",
  "serde",
  "serde_json",
  "tokio",

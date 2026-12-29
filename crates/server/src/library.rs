@@ -44,7 +44,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 /// An error as a status code with a message the UI can show.
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {

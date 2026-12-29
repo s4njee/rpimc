@@ -2,4 +2,4 @@
 import type { PlayerStatus } from "./PlayerStatus";
 import type { ScanStats } from "./ScanStats";
 
-export type Event = { "type": "scanning", source: string, visited: number, } | { "type": "scanned", stats: ScanStats, } | { "type": "library" } | { "type": "player", status: PlayerStatus, } | { "type": "matching", provider: string, pending: number, } | { "type": "provider_problem", provider: string, message: string, };
+export type Event = { "type": "scanning", source: string, visited: number, } | { "type": "scanned", stats: ScanStats, } | { "type": "library" } | { "type": "shares" } | { "type": "player", status: PlayerStatus, } | { "type": "matching", provider: string, pending: number, } | { "type": "provider_problem", provider: string, message: string, };

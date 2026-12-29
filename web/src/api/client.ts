@@ -1,4 +1,5 @@
 import type { Event } from './generated/Event';
+import type { Folder } from './generated/Folder';
 import type { Health } from './generated/Health';
 import type { MatchCandidate } from './generated/MatchCandidate';
 import type { MatchResponse } from './generated/MatchResponse';
@@ -10,6 +11,7 @@ import type { SeriesCard } from './generated/SeriesCard';
 import type { SeriesCandidate } from './generated/SeriesCandidate';
 import type { SeriesDetail } from './generated/SeriesDetail';
 import type { SeriesMatchResponse } from './generated/SeriesMatchResponse';
+import type { ShareList } from './generated/ShareList';
 
 /** The server's error body, surfaced with its message. */
 export class ApiError extends Error {}
@@ -67,6 +69,13 @@ export const api = {
   playEpisode: (id: number, fromStart: boolean) =>
     post<PlayResponse>(`/api/episodes/${id}/play`, { from_start: fromStart, file_id: null }),
   setEpisodeWatched: (id: number, watched: boolean) => post<void>(`/api/episodes/${id}/watched`, { watched }),
+  shares: () => request<ShareList>('/api/files/shares'),
+  searchShares: () => post<void>('/api/files/search'),
+  folder: (share: string, path: string) => request<Folder>(`/api/files/list?${new URLSearchParams({ share, path })}`),
+  playFile: (share: string, path: string, fromStart: boolean) =>
+    post<PlayResponse>('/api/files/play', { share, path, from_start: fromStart }),
+  setFileWatched: (share: string, path: string, watched: boolean) =>
+    post<void>('/api/files/watched', { share, path, watched }),
   /** Tells the backend the page is up; the HDR handoff waits on this. */
   ready: (report: ReadyReport) => post('/api/ui/ready', report),
   bench: (result: unknown) => post('/api/bench', result),

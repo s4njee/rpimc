@@ -1050,3 +1050,21 @@ fn scans_through_a_remote_vfs() {
     assert!(gone.scan(&s, |_| {}).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn loose_files_keep_their_place_through_any_share() {
+    let lib = Library::open_in_memory(std::env::temp_dir()).unwrap();
+    let (raid, tv) = (
+        PathBuf::from("/m/raid6/x/a.mkv"),
+        PathBuf::from("/m/x/a.mkv"),
+    );
+    let names = [tv.clone(), raid.clone()];
+    let (item, file) = lib.open_item_at(&raid, &names).unwrap();
+    assert_eq!(file, None);
+    assert_eq!(lib.item_title(item).unwrap(), "a");
+    lib.save_item_progress(item, 300.0, Some(1400.0)).unwrap();
+    // Opened through the other share: same place, played from there.
+    assert_eq!(lib.open_item_at(&tv, &names).unwrap().0, item);
+    assert_eq!(lib.item_files(item).unwrap()[0].path, "/m/x/a.mkv");
+    assert_eq!(lib.item_playstate(item).unwrap().position_s, 300.0);
+}

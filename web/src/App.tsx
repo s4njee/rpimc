@@ -1,6 +1,7 @@
-import { Show, createSignal, onCleanup, onMount } from 'solid-js';
+import { type JSX, Show, createSignal, onCleanup, onMount } from 'solid-js';
 import { api } from './api/client';
 import { runBench } from './bench';
+import { FilesPage } from './files/FilesPage';
 import { MovieDetailPage } from './movies/MovieDetailPage';
 import { MoviesPage } from './movies/MoviesPage';
 import { SeriesDetailPage } from './series/SeriesDetailPage';
@@ -22,7 +23,7 @@ export function App() {
   const [clock, setClock] = createSignal('');
   const [hud, setHud] = createSignal<string | null>(null);
   /** The film whose page is open, over the (still mounted) grid. */
-  type Section = 'movies' | 'shows' | 'anime';
+  type Section = 'movies' | 'shows' | 'anime' | 'files';
   const [section, setSection] = createSignal<Section>('movies');
   /** The film or series whose page is open, over the (still mounted) grid. */
   const [openId, setOpenId] = createSignal<number | null>(null);
@@ -149,12 +150,16 @@ export function App() {
           <RailItem icon="▶" label="Movies" active={section() === 'movies'} onActivate={() => show('movies')} />
           <RailItem icon="▤" label="Shows" active={section() === 'shows'} onActivate={() => show('shows')} />
           <RailItem icon="✦" label="Anime" active={section() === 'anime'} onActivate={() => show('anime')} />
+          <RailItem icon={<span class="folder-glyph" />} label="Files" active={section() === 'files'} onActivate={() => show('files')} />
           <RailItem icon="⚙" label="Settings" />
         </nav>
         <Show when={section() === 'movies'}>
           <MoviesPage host={host()} hidden={openId() !== null} onOpen={setOpenId} ref={(h) => (page = h)} />
         </Show>
-        <Show when={section() !== 'movies' && section()} keyed>
+        <Show when={section() === 'files'}>
+          <FilesPage />
+        </Show>
+        <Show when={section() !== 'movies' && section() !== 'files' && section()} keyed>
           {(kind) => (
             <SeriesPage
               kind={kind as 'shows' | 'anime'}
@@ -192,7 +197,7 @@ export function App() {
   );
 }
 
-function RailItem(props: { icon: string; label: string; active?: boolean; onActivate?: () => void }) {
+function RailItem(props: { icon: JSX.Element; label: string; active?: boolean; onActivate?: () => void }) {
   return (
     <div
       class="rail-item"

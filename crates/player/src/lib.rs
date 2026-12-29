@@ -260,7 +260,7 @@ impl Player {
         })
         .await??;
         let files = pick_version(files, file_id).context("no file of this film is present")?;
-        let probe = self.probe(&files[0]).await;
+        let probe = self.probe(item, &files[0]).await;
         let route = route::choose(
             probe.as_ref(),
             inner.owns_display && inner.config.hdr.is_some(),
@@ -378,13 +378,17 @@ impl Player {
         Ok(route)
     }
 
-    async fn probe(&self, file: &MovieFile) -> Option<Probe> {
+    async fn probe(&self, item: Item, file: &MovieFile) -> Option<Probe> {
         if let Some(probe) = &file.probe {
             return Some(probe.clone());
         }
         let probe = rpimc_library::probe::probe(&self.inner.config.ffprobe, file.path.as_ref())
             .await
             .ok()?;
+        if matches!(item, Item::File(_)) {
+            // Not in the file table: its id there is another file's.
+            return Some(probe);
+        }
         let lib = self.inner.library.clone();
         let (id, stored) = (file.id, probe.clone());
         let _ = tokio::task::spawn_blocking(move || lib.set_probe(id, &stored)).await;

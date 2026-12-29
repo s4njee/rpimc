@@ -155,13 +155,18 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
     );
 
     let (rescan, rescan_rx) = mpsc::channel(1);
-    if config.shares.discover {
+    let network = config
+        .shares
+        .discover
+        .then(|| Arc::new(rpimc_shares::Network::new(config.shares.helper.clone())));
+    if let Some(network) = &network {
         tokio::spawn(
             shares_task::SharesTask {
                 library: library.clone(),
+                network: network.clone(),
+                events: events.clone(),
                 rescan: rescan.clone(),
                 every: Duration::from_secs(config.shares.every_minutes.max(1) * 60),
-                helper: config.shares.helper.clone(),
             }
             .run(),
         );
@@ -186,6 +191,7 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
         anime_titles: config.scrape.anime_titles(),
         http,
         scrape_wake,
+        network,
     };
     let state = AppState::new(host, mode, services);
     let listener = TcpListener::bind(config.server.listen)

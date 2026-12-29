@@ -7,6 +7,7 @@ mod anime;
 mod art;
 mod db;
 pub mod episodes;
+mod loose;
 mod meta;
 pub mod names;
 pub mod probe;

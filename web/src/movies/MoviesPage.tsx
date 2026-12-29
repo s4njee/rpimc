@@ -44,6 +44,8 @@ export function MoviesPage(props: { host: string; hidden: boolean; onOpen: (id: 
     try {
       setMovies(await api.movies());
       setLoaded(true);
+      // The cards were replaced, the focused one with them.
+      restoreFocus();
     } catch {
       // The backend restarting: the event socket reconnects and refreshes.
     }

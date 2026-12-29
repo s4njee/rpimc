@@ -254,6 +254,19 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE episode ADD COLUMN local INTEGER NOT NULL DEFAULT 0;
     INSERT OR IGNORE INTO series_job (series_id, provider) SELECT id, 'local' FROM series;
     "#,
+    // 11: play state of files played from a share's folders that no source
+    // holds (the Files screen).
+    r#"
+    CREATE TABLE loose_file (
+        id          INTEGER PRIMARY KEY,
+        path        TEXT NOT NULL UNIQUE,
+        position_s  REAL NOT NULL DEFAULT 0,
+        duration_s  REAL,
+        watched     INTEGER NOT NULL DEFAULT 0,
+        play_count  INTEGER NOT NULL DEFAULT 0,
+        last_played INTEGER
+    );
+    "#,
 ];
 
 pub(crate) struct Db(Mutex<Connection>);

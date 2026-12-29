@@ -83,6 +83,8 @@ export function SeriesPage(props: {
     try {
       setSeries(await api.series(props.kind));
       setLoaded(true);
+      // The cards were replaced, the focused one with them.
+      restoreFocus();
     } catch {
       // Reconnecting: refreshed on the next event.
     }
