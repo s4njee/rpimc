@@ -44,7 +44,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
 pub struct Share {
-    /// The server's mDNS name, e.g. "freya.local".
+    /// The server's mDNS name, e.g. "filer.local".
     pub host: String,
     pub protocol: Protocol,
     /// The NFS export path ("/mnt/raid6/movies") or SMB share name ("tmp").
@@ -137,11 +137,11 @@ mod tests {
     #[test]
     fn names_come_from_the_export_path() {
         assert_eq!(
-            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/movies/").name,
+            Share::new("filer.local", Protocol::Nfs, "/mnt/raid6/movies/").name,
             "movies"
         );
         assert_eq!(
-            Share::new("freya.local", Protocol::Smb, "Movies").name,
+            Share::new("filer.local", Protocol::Smb, "Movies").name,
             "Movies"
         );
     }
@@ -149,13 +149,13 @@ mod tests {
     #[test]
     fn library_shares_are_chosen_and_nfs_wins() {
         let shares = [
-            Share::new("freya.local", Protocol::Smb, "movies"),
-            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6"),
-            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/movies"),
-            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/tv"),
-            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/anime"),
-            Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/backup"),
-            Share::new("freya.local", Protocol::Smb, "tmp"),
+            Share::new("filer.local", Protocol::Smb, "movies"),
+            Share::new("filer.local", Protocol::Nfs, "/mnt/raid6"),
+            Share::new("filer.local", Protocol::Nfs, "/mnt/raid6/movies"),
+            Share::new("filer.local", Protocol::Nfs, "/mnt/raid6/tv"),
+            Share::new("filer.local", Protocol::Nfs, "/mnt/raid6/anime"),
+            Share::new("filer.local", Protocol::Nfs, "/mnt/raid6/backup"),
+            Share::new("filer.local", Protocol::Smb, "tmp"),
             Share::new("nas.local", Protocol::Smb, "Films"),
         ];
         let chosen: Vec<(String, Protocol, Kind)> = choose(&shares)
@@ -165,9 +165,9 @@ mod tests {
         assert_eq!(
             chosen,
             [
-                ("freya.local:anime".into(), Protocol::Nfs, Kind::Anime),
-                ("freya.local:movies".into(), Protocol::Nfs, Kind::Movies),
-                ("freya.local:tv".into(), Protocol::Nfs, Kind::Shows),
+                ("filer.local:anime".into(), Protocol::Nfs, Kind::Anime),
+                ("filer.local:movies".into(), Protocol::Nfs, Kind::Movies),
+                ("filer.local:tv".into(), Protocol::Nfs, Kind::Shows),
                 ("nas.local:Films".into(), Protocol::Smb, Kind::Movies),
             ]
         );

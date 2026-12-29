@@ -142,11 +142,11 @@ pub async fn discover() -> Vec<Share> {
 mod tests {
     use super::*;
 
-    // Captured from neo browsing freya.
+    // Captured from a Pi browsing a NAS; names and addresses changed.
     const AVAHI: &str = "\
-+;eth0;IPv4;FREYA;_smb._tcp;local
-=;eth0;IPv6;FREYA;_smb._tcp;local;freya.local;fe80::f6ac:116e:fa84:a902;445;
-=;eth0;IPv4;FREYA;_smb._tcp;local;freya.local;192.168.1.99;445;
++;eth0;IPv4;FILER;_smb._tcp;local
+=;eth0;IPv6;FILER;_smb._tcp;local;filer.local;fe80::1;445;
+=;eth0;IPv4;FILER;_smb._tcp;local;filer.local;192.168.1.99;445;
 =;eth0;IPv4;Media on nas;_nfs._tcp;local;nas.local;192.168.1.20;2049;\"path=/export/media\"
 =;eth0;IPv4;Printer;_ipp._tcp;local;printer.local;192.168.1.30;631;
 ";
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(a.len(), 2);
         assert_eq!(
             (a[0].service, a[0].host.as_str(), a[0].address.as_str()),
-            (Protocol::Smb, "freya.local", "192.168.1.99")
+            (Protocol::Smb, "filer.local", "192.168.1.99")
         );
         assert_eq!(a[1].path.as_deref(), Some("/export/media"));
     }

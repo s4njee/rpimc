@@ -91,7 +91,7 @@ impl SharesTask {
     }
 }
 
-/// "movies on freya".
+/// "movies on filer".
 fn source_name(share: &Share) -> String {
     let host = share.host.strip_suffix(".local").unwrap_or(&share.host);
     format!("{} on {host}", share.name)
@@ -115,11 +115,11 @@ mod tests {
     fn names() {
         assert_eq!(
             source_name(&Share::new(
-                "freya.local",
+                "filer.local",
                 Protocol::Nfs,
                 "/mnt/raid6/movies"
             )),
-            "movies on freya"
+            "movies on filer"
         );
         assert_eq!(
             source_name(&Share::new("192.168.1.5", Protocol::Smb, "Films")),

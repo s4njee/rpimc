@@ -2,7 +2,7 @@
 //!
 //! SDR plays inside cage as a Wayland window above the UI. HDR needs mpv to
 //! drive KMS itself, so the display is released for it and restored after
-//! (plan.md 5.1; measured in spike/README.md).
+//! (plan.md 5.1; measured in docs/spike/README.md).
 
 mod ipc;
 mod route;

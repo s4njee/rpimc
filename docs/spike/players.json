@@ -1,5 +1,5 @@
 {
-  "_comment": "Player profiles. {file} is the clip, {ipc} the mpv socket. handoff=true stops the webview for playback and restarts it after (setup A, bare KMS). handoff=false plays on top of the webview (dev, or setup B under cage). Pi flags come from ~/Projects/xbmc/atrium/packaging/pi/VERIFIED.md.",
+  "_comment": "Player profiles. {file} is the clip, {ipc} the mpv socket. handoff=true stops the webview for playback and restarts it after (setup A, bare KMS). handoff=false plays on top of the webview (dev, or setup B under cage). Pi flags come from Atrium's packaging/pi/VERIFIED.md.",
 
   "dev": {
     "kind": "mpv",
@@ -50,7 +50,7 @@
   },
 
   "mpv-hdr-plane": {
-    "_note": "Atrium's working 4K HDR path: mpv 0.40 + overlay-hdr.patch, built into /opt/mpv-dev by scripts/mpv-build.sh (copied from Atrium). The mode matches the clip's own rate; max bpc is raised first for 12-bit.",
+    "_note": "Atrium's working 4K HDR path: mpv 0.40 + overlay-hdr.patch, built into /opt/mpv-dev by packaging/pi/mpv-build.sh (see README.md). The mode matches the clip's own rate; max bpc is raised first for 12-bit.",
     "kind": "mpv",
     "handoff": true,
     "pre": [["sudo", "-n", "scripts/set-max-bpc.sh", "HDMI-A-1", "12"]],

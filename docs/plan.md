@@ -12,14 +12,15 @@ Trakt sync, multiple profiles, downloads, add-ons, Dolby Vision, and HDR
 inside the compositor. The architecture leaves room for all of them; the
 stories do not build them.
 
-**Where this comes from.** The 2026-11-03 spike (`spike/README.md`) measured
-every display decision below on `neo.local` (Pi 5, 4 GB, Samsung 4K TV). The
-predecessor, Atrium (`~/Projects/xbmc/atrium`), is the reference for file-name
+**Where this comes from.** The 2026-11-03 spike (`docs/spike/README.md`) measured
+every display decision below on *neo*, the development Pi (Pi 5, 4 GB, Samsung
+4K TV); *freya* in section 10 is the NAS it was tested against. The
+predecessor, Atrium (a C++ media center), is the reference for file-name
 parsing, scraper behaviour and Pi playback (`packaging/pi/VERIFIED.md`). Port
 its rules and test cases; do not port its C++.
 
-Design source of truth: `~/Projects/xbmc/design_handoff_atrium_tv/README.md`
-(tokens, screens, focus model), copied into `design/` in story F0.1.
+Design source of truth: `design/atrium-handoff.md` (tokens, screens, focus
+model).
 
 ---
 
@@ -54,7 +55,7 @@ silently stuttering.
 ## 2. Architecture
 
 ```
-systemd (rpimc.service, user sanjee, after network-online + seatd)
+systemd (rpimc.service, as the installing user, after network-online + seatd)
  └─ rpimc (Rust)                         HTTP/WS :8787, SQLite, scrapers, scanner
      ├─ cage -d -s                       UI owner; restarted around HDR playback
      │   ├─ chromium --kiosk http://127.0.0.1:8787/
@@ -88,8 +89,7 @@ rpimc/
   design/                    Atrium handoff copy (tokens, screen specs)
   packaging/pi/              install.sh, systemd unit, config template, mpv-build.sh + overlay-hdr.patch
   tools/                     deploy.sh, make-fixtures.sh, bench.sh, record-fixtures (scraper HTTP)
-  spike/                     kept as the measured reference
-  plan.md
+  docs/                      plan.md, backlog.md, spike/ (kept as the measured reference)
 ```
 
 Interfaces later epics plug into without refactoring:
@@ -311,7 +311,7 @@ to run everything on my desktop so that I iterate without the Pi.*
 - [ ] Never exports `WAYLAND_DISPLAY` to cage; passes it to in-cage players.
 
 **F0.5 — UI shell and navigation (M).** *As a viewer I want D-pad navigation to feel instant so that the TV feels like an appliance.*
-- [ ] Spatial nav ported from `spike/web/nav.js` with region memory and exit rules, unit-tested with fixed layouts.
+- [ ] Spatial nav ported from `docs/spike/web/nav.js` with region memory and exit rules, unit-tested with fixed layouts.
 - [ ] Theme tokens from the Atrium handoff as CSS custom properties; a second theme proves a swap.
 - [ ] The benchmark (`?bench`) ships in the UI; `tools/bench.sh` runs it on neo and fails below budget (section 7).
 

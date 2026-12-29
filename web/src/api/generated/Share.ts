@@ -6,7 +6,7 @@ import type { Protocol } from "./Protocol";
  */
 export type Share = { 
 /**
- * The server's mDNS name, e.g. "freya.local".
+ * The server's mDNS name, e.g. "filer.local".
  */
 host: string, protocol: Protocol, 
 /**

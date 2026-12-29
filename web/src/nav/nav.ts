@@ -7,7 +7,7 @@
 // data-exit-<dir>="other" sends that direction straight to `other`.
 //
 // Focus is a class toggled directly on two elements: a move never re-renders
-// anything, which is what keeps the Pi at 60 fps (spike/README.md).
+// anything, which is what keeps the Pi at 60 fps (docs/spike/README.md).
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 

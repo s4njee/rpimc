@@ -40,7 +40,7 @@ enum Cmd {
     Serve,
     /// Start normally, then hand the display to a command and take it back,
     /// printing the timings as JSON. Measures the HDR handoff without a
-    /// player: `rpimc handoff-test -- /opt/mpv-dev/bin/mpv ... clip.mkv`.
+    /// player: `rpimc handoff-test -- /opt/rpimc-mpv/bin/mpv ... clip.mkv`.
     HandoffTest {
         /// Seconds to wait for the UI to report ready, each time.
         #[arg(long, default_value_t = 60)]

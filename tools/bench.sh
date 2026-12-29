@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Run the UI frame benchmark on the Pi and check it against plan.md's budget
+# Run the UI frame benchmark on the Pi and check it against docs/plan.md's budget
 # (section 7: >= 55 fps, p99 <= 34 ms navigating 1,500 movies at 4K output).
 #
 #   tools/bench.sh                      # 1,500 synthetic cards, 15 s, zig-zag
 #   tools/bench.sh --cards 300 --mode v --seconds 10 --label scroll
 #
+# PI is the Pi's address: export PI=raspberrypi.local
 # Starts rpimc on the Pi with the benchmark in the page's query string,
 # waits for the result line in its log, stops it, and exits non-zero if the
 # budget is missed. A running rpimc.service is stopped for the run and
@@ -12,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-host=${PI:-neo.local}
+host=${PI:?set PI to your Pi, e.g. PI=raspberrypi.local}
 cards=1500
 seconds=15
 mode=nav

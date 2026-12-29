@@ -4,7 +4,7 @@
 //! the UI. SDR video plays as a second Wayland window inside cage. HDR video
 //! needs mpv to drive KMS itself, so the [`Supervisor`] can release the
 //! display (stop cage, wait until nobody is DRM master) and restore it. It
-//! also restarts cage if it dies. Measured in `spike/README.md`.
+//! also restarts cage if it dies. Measured in `docs/spike/README.md`.
 
 mod cage;
 mod drm_master;

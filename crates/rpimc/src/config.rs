@@ -217,7 +217,7 @@ mod tests {
         let config: Config = toml::from_str(
             r#"
             [server]
-            web_dir = "/home/sanjee/rpimc/web"
+            web_dir = "/home/pi/rpimc/web"
             [display]
             mode = "cage"
             [display.cage]
@@ -227,7 +227,7 @@ mod tests {
             path = "/mnt/films"
             kind = "movies"
             [player.hdr]
-            mpv = "/opt/mpv-dev/bin/mpv"
+            mpv = "/opt/rpimc-mpv/bin/mpv"
             args = ["--drm-mode={mode}"]
             "#,
         )

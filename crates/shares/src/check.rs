@@ -7,7 +7,7 @@ use std::net::Ipv4Addr;
 
 pub const MOUNT_ROOT: &str = "/media/rpimc";
 
-/// An mDNS name ("freya.local") or a private IPv4 address.
+/// An mDNS name ("filer.local") or a private IPv4 address.
 pub fn host(h: &str) -> Result<&str, String> {
     if let Ok(ip) = h.parse::<Ipv4Addr>() {
         return if ip.is_private() {
@@ -100,13 +100,13 @@ mod tests {
 
     #[test]
     fn hosts() {
-        for ok in ["freya.local", "my-nas.local", "192.168.1.99", "10.0.0.5"] {
+        for ok in ["filer.local", "my-nas.local", "192.168.1.99", "10.0.0.5"] {
             assert!(host(ok).is_ok(), "{ok}");
         }
         for bad in [
             "8.8.8.8",
             "example.com",
-            "FREYA.local",
+            "FILER.local",
             "a;b.local",
             "-x.local",
             "",
@@ -142,16 +142,16 @@ mod tests {
     #[test]
     fn mount_points() {
         assert_eq!(
-            mount_point("freya.local", "TV Shows"),
-            "/media/rpimc/freya-local/tv-shows"
+            mount_point("filer.local", "TV Shows"),
+            "/media/rpimc/filer-local/tv-shows"
         );
         assert_eq!(
             mount_point("192.168.1.9", "movies"),
             "/media/rpimc/192-168-1-9/movies"
         );
-        assert!(our_mount_point("/media/rpimc/freya-local/movies").is_ok());
+        assert!(our_mount_point("/media/rpimc/filer-local/movies").is_ok());
         for bad in [
-            "/media/rpimc/freya-local",
+            "/media/rpimc/filer-local",
             "/media/rpimc/a/../b",
             "/mnt/x/y",
             "/media/rpimc/a/b/c",

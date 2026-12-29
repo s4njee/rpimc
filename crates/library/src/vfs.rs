@@ -1,7 +1,7 @@
 //! Where the library reads sources from. rpimc reads the local filesystem
 //! (shares are kernel mounts); mpimc, on a phone, reads SMB and NFS itself
 //! and supplies its own `Vfs`. A source's path is whatever the `Vfs`
-//! understands: `/mnt/movies` here, `nfs://freya/mnt/raid6/movies` there.
+//! understands: `/mnt/movies` here, `nfs://filer/mnt/raid6/movies` there.
 //!
 //! A scan asks for one recursive walk and answers every other question
 //! (local artwork, whether a folder holds one film) from that listing, so a

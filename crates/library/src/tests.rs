@@ -421,7 +421,7 @@ fn discovered_sources_must_be_mounted_and_config_wins() {
     touch(&share.join("Ran (1985).mkv"), b"r");
     let source = f
         .lib
-        .add_discovered_source("movies on freya", &share, SourceKind::Movies)
+        .add_discovered_source("movies on filer", &share, SourceKind::Movies)
         .unwrap();
     assert_eq!(source.origin, "zeroconf");
     // A plain folder is not a mount point: nothing is scanned, nothing marked.
@@ -1000,7 +1000,7 @@ fn scans_through_a_remote_vfs() {
     image::RgbImage::new(500, 750)
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
-    let root = "nfs://freya/mnt/raid6/movies";
+    let root = "nfs://filer/mnt/raid6/movies";
     share.put(&format!("{root}/Arrival (2016)/Arrival (2016).mkv"), b"a");
     share.put(&format!("{root}/Arrival (2016)/poster.png"), &png);
     share.put(&format!("{root}/Arrival (2016)/Arrival-trailer.mkv"), b"t");
@@ -1012,7 +1012,7 @@ fn scans_through_a_remote_vfs() {
         .with_vfs(share.clone());
     let source = lib
         .sync_sources(&[SourceConfig {
-            name: "freya".into(),
+            name: "filer".into(),
             path: root.into(),
             kind: SourceKind::Movies,
         }])
@@ -1025,7 +1025,7 @@ fn scans_through_a_remote_vfs() {
     assert!(arrival.has_poster);
     let files = lib.movie_files(arrival.id).unwrap();
     assert!(
-        files[0].path.starts_with("nfs://freya/"),
+        files[0].path.starts_with("nfs://filer/"),
         "{}",
         files[0].path
     );
@@ -1041,7 +1041,7 @@ fn scans_through_a_remote_vfs() {
         .with_vfs(Arc::new(MemVfs::default()));
     let s = gone
         .sync_sources(&[SourceConfig {
-            name: "freya".into(),
+            name: "filer".into(),
             path: root.into(),
             kind: SourceKind::Movies,
         }])

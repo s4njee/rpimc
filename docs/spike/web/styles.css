@@ -8,7 +8,7 @@
 @font-face { font-family: Archivo; font-weight: 700; src: url(fonts/Archivo-700.ttf); }
 @font-face { font-family: Archivo; font-weight: 800; src: url(fonts/Archivo-800.ttf); }
 
-/* Atrium handoff tokens (~/Projects/xbmc/design_handoff_atrium_tv/README.md). */
+/* Atrium handoff tokens (design/atrium-handoff.md). */
 :root[data-theme="atrium"] {
   --bg: #100e0f;
   --chrome: #0b0a0a;

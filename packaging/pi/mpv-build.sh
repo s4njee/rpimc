@@ -89,7 +89,7 @@ run sudo apt-get install -y "${BUILD_DEPS[@]}"
 log "mpv $MPV_TAG source -> $SRC"
 if [[ ! -d "$SRC/.git" ]]; then
   run mkdir -p "$(dirname "$SRC")"
-  # A deploy right after boot can beat the network (seen on neo): retry.
+  # A deploy right after boot can beat the network (seen on a Pi 5): retry.
   for attempt in 1 2 3; do
     if run git clone --quiet --depth 1 --branch "$MPV_TAG" "$MPV_REPO" "$SRC"; then
       break

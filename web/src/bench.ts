@@ -2,7 +2,7 @@ import type { Nav } from './nav/nav';
 
 // Frame-time benchmark, ported from the spike. Drives focus through a region
 // like a held D-pad and records every frame interval; tools/bench.sh runs it
-// on the Pi through ?bench and checks the result against plan.md's budgets.
+// on the Pi through ?bench and checks the result against docs/plan.md's budgets.
 //
 // ?bench           run once the page is up
 // ?mode=nav|h|v|idle   zig-zag, along rows, down columns, no input

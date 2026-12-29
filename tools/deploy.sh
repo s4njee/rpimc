@@ -6,12 +6,13 @@
 #   tools/deploy.sh --install-check  # also show what packaging/pi/install.sh would change
 #   tools/deploy.sh --install        # also run it: packages, CMA, HDR player, boot service
 #
+# PI is the Pi's address: export PI=raspberrypi.local
 # Installs to ~/rpimc/{bin,web,packaging} on the Pi; the config at
 # ~/.config/rpimc/config.toml is created once and never overwritten.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-host=${PI:-neo.local}
+host=${PI:?set PI to your Pi, e.g. PI=raspberrypi.local}
 web=1
 install=
 for arg in "$@"; do

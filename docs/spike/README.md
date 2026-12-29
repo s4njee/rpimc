@@ -4,7 +4,7 @@ Throwaway code that answers one question before rpimc is designed: can the
 whole 10-foot interface be HTML/CSS in a webview (so it can be restyled freely)
 while video still plays smoothly on a Raspberry Pi 5?
 
-**Answer, measured on `neo.local` on 2026-11-03: yes, with Chromium under
+**Answer, measured on *neo* (the development Pi) on 2026-11-03: yes, with Chromium under
 cage (setup B), not with WPE.** SDR video plays inside cage. HDR plays
 through a handoff to Atrium's patched mpv, at 12-bit BT.2020 with the
 content's own refresh rate. Details are under [Findings](#findings).
@@ -24,13 +24,19 @@ scripts/
   run-hybrid.sh       setup B with HDR handoff: backend outside cage, cage + Chromium
                       as the UI, SDR inside cage, HDR stops cage (recommended)
   run-wayland.sh      setup B with the backend inside cage (SDR only)
-  mpv-build.sh        Pi: Atrium's patched mpv into /opt/mpv-dev (mpv/overlay-hdr.patch)
   set-max-bpc.sh      raise the HDMI connector's max bpc (root, display free)
   run-drm.sh          setup A: Cog on bare KMS, players take the display over
   run-dev.sh          desktop: browser at http://localhost:8787
   chromium-cmd        builds the Chromium kiosk command (output mode, scale)
-results/              benchmark and playback logs (results/neo.local/ = Pi runs)
+results/              benchmark and playback logs (results/<host>/ = Pi runs; not in git)
 ```
+
+Two things the spike used now live only in the project itself:
+
+- **Fonts:** copy `web/public/fonts/` to `docs/spike/web/fonts/` for the
+  original look; without them the page falls back to the system font.
+- **The patched mpv:** build it with
+  `RPIMC_MPV_PREFIX=/opt/mpv-dev packaging/pi/mpv-build.sh`.
 
 ## The two setups
 
@@ -42,6 +48,8 @@ results/              benchmark and playback logs (results/neo.local/ = Pi runs)
 
 ## Running it
 
+Run from `docs/spike/`. `PI` is your Pi's address, e.g. `export PI=raspberrypi.local`.
+
 On the desktop, once:
 
 ```bash
@@ -52,16 +60,16 @@ scripts/make-fixtures.sh
 scripts/deploy.sh push
 ```
 
-On the Pi, once (already done on neo):
+On the Pi, once:
 
 ```bash
-ssh neo.local 'cd rpimc-spike && ./scripts/install-pi.sh'
+ssh $PI 'cd rpimc-spike && ./scripts/install-pi.sh'
 ```
 
 Setup B, the recommended one. The TV is set to 4K, the UI renders at 1080p and is upscaled, and video plays at native 4K:
 
 ```bash
-ssh neo.local 'cd rpimc-spike && scripts/run-wayland.sh'
+ssh $PI 'cd rpimc-spike && scripts/run-wayland.sh'
 ```
 
 Keys: arrows move, Enter plays, Esc/Backspace stops playback, P cycles the
@@ -71,7 +79,7 @@ benchmark. A gamepad works too (D-pad, A, B).
 Benchmark on load, labelled, then fetch the results:
 
 ```bash
-ssh neo.local 'cd rpimc-spike && QUERY="?bench&seconds=10&label=try1" scripts/run-wayland.sh'
+ssh $PI 'cd rpimc-spike && QUERY="?bench&seconds=10&label=try1" scripts/run-wayland.sh'
 ```
 
 ```bash
@@ -86,13 +94,13 @@ Trigger playback without a remote (ids: 0 = 1080p60 H.264, 1 = 1080p60 HEVC,
 2 = 4K23.976 HDR10, 3 = 4K25 HDR10, 4 = 4K30 HEVC 10-bit, 5 = 4K60 HEVC 8-bit):
 
 ```bash
-ssh neo.local 'curl -s -XPOST localhost:8787/api/play -d "{\"id\":5,\"profile\":\"mpv-dmabuf-wayland\"}"'
+ssh $PI 'curl -s -XPOST localhost:8787/api/play -d "{\"id\":5,\"profile\":\"mpv-dmabuf-wayland\"}"'
 ```
 
-HDR through the handoff (build the patched mpv once with `scripts/mpv-build.sh`):
+HDR through the handoff (build the patched mpv first, as above):
 
 ```bash
-ssh neo.local 'cd rpimc-spike && PROFILE=mpv-hdr-plane scripts/run-hybrid.sh'
+ssh $PI 'cd rpimc-spike && PROFILE=mpv-hdr-plane scripts/run-hybrid.sh'
 ```
 
 Each playback appends to `results/playback.jsonl`: time to first frame,
@@ -104,7 +112,7 @@ motion, so speed is the number to trust.
 
 All runs on neo: Pi 5 4 GB, Trixie, kernel 6.18.50, Mesa 26.2.2, Samsung 4K
 TV on HDMI-A-1. Poster grid of 300 cards; benchmark moves focus every 120 ms.
-Raw lines are in `results/neo.local/`.
+The raw result lines were not committed.
 
 ### UI frame rate
 
@@ -150,8 +158,8 @@ no handoff.
 
 ### HDR: Atrium's working configuration
 
-From `~/Projects/xbmc/atrium/packaging/pi/VERIFIED.md` (2026-09-13, seen
-working on neo and orion): 4K25 HDR10 at 12-bit BT.2020, 1.00× speed, zero
+From Atrium's `packaging/pi/VERIFIED.md` (2026-09-13, seen working on two
+Pis): 4K25 HDR10 at 12-bit BT.2020, 1.00× speed, zero
 drops.
 
 - mpv 0.40.0 plus `atrium/packaging/pi/mpv/overlay-hdr.patch`, built into

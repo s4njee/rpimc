@@ -1,8 +1,8 @@
 /target/
 /web/node_modules/
 /web/dist/
-/spike/fixtures/
-/spike/results/
+/docs/spike/fixtures/
+/docs/spike/results/
 *.log
 __pycache__/
 /results/

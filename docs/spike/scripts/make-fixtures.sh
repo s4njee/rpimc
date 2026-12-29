@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate test clips and poster art into spike/fixtures. Run on the desktop:
+# Generate test clips and poster art into docs/spike/fixtures. Run on the desktop:
 # encoding 4K HEVC on the Pi takes far too long.
 #
 #   scripts/make-fixtures.sh            # 30 s clips
