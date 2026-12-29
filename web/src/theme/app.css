@@ -222,6 +222,24 @@ h1 { font-size: 58px; font-weight: 800; letter-spacing: -0.02em; line-height: 1;
 }
 .button.focused { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
+/* a pairing code, for a device asking to connect */
+
+.pairing {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  padding: 36px 56px;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 2px solid var(--accent-ring);
+  text-align: center;
+}
+.pairing-label { font-size: 26px; font-weight: 600; color: var(--ink-secondary); }
+.pairing-code { margin: 14px 0; font-size: 96px; font-weight: 800; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }
+.pairing-note { font-size: 22px; color: var(--ink-muted); }
+
 /* playing (shown under mpv's window; visible on a desktop) */
 
 .now-playing {

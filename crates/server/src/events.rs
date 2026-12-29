@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
@@ -12,6 +13,7 @@ use tokio::sync::{broadcast, watch};
 use ts_rs::TS;
 
 use crate::AppState;
+use crate::auth::Client;
 
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -37,6 +39,12 @@ pub enum Event {
     Matching {
         provider: String,
         pending: u32,
+    },
+    /// A device asks to pair: show this code for `expires_s` seconds, or
+    /// hide it. Only the TV's own page is told.
+    Pairing {
+        code: Option<String>,
+        expires_s: u32,
     },
     /// A provider stopped working until the owner acts (e.g. a refused key).
     ProviderProblem {
@@ -72,11 +80,15 @@ pub fn forward_player(
     latest
 }
 
-pub async fn stream(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
-    ws.on_upgrade(move |socket| send_events(socket, state))
+pub async fn stream(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+    Extension(client): Extension<Client>,
+) -> Response {
+    ws.on_upgrade(move |socket| send_events(socket, state, client))
 }
 
-async fn send_events(mut socket: WebSocket, state: Arc<AppState>) {
+async fn send_events(mut socket: WebSocket, state: Arc<AppState>, client: Client) {
     let mut rx = state.events.subscribe();
     // A page opened mid-playback learns the player's state at once.
     let current = Event::Player {
@@ -88,6 +100,7 @@ async fn send_events(mut socket: WebSocket, state: Arc<AppState>) {
     loop {
         tokio::select! {
             event = rx.recv() => match event {
+                Ok(Event::Pairing { .. }) if client != Client::Local => {}
                 Ok(event) => if send(&mut socket, &event).await.is_err() { return },
                 // Too slow to keep up: a refetch covers whatever was missed.
                 Err(broadcast::error::RecvError::Lagged(_)) => {

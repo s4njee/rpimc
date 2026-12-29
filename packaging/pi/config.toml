@@ -1,9 +1,11 @@
-# rpimc on the Pi: ~/.config/rpimc/config.toml (installed by tools/deploy.sh
-# when absent; edit it there, deploys never overwrite it).
+# rpimc on the Pi: ~/.config/rpimc/config.toml. install.sh writes it once;
+# after that it is yours to edit. Every setting: docs/configuration.md.
+# Apply changes with: sudo systemctl restart rpimc
 
 [server]
-listen = "0.0.0.0:8787"
-web_dir = "@HOME@/rpimc/web"
+# Only the TV itself can use rpimc. Uncomment to let phones and browsers on
+# your network in too: each pairs once with a code the TV shows.
+# listen = "0.0.0.0:8787"
 
 [display]
 mode = "cage"

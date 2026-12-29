@@ -50,8 +50,8 @@ trap restore EXIT
 query="?bench&fake=$cards&seconds=$seconds&mode=$mode&label=$label"
 deadline=$((seconds + 60))
 echo "bench: $host, $cards cards, $seconds s, mode $mode"
-result=$(ssh "$host" "cd rpimc && rm -f /tmp/rpimc-bench.log &&
-  (setsid timeout -s TERM $deadline bin/rpimc --ui-query '$query' serve > /tmp/rpimc-bench.log 2>&1 < /dev/null &) &&
+result=$(ssh "$host" "rm -f /tmp/rpimc-bench.log &&
+  (setsid timeout -s TERM $deadline /opt/rpimc/bin/rpimc --ui-query '$query' serve > /tmp/rpimc-bench.log 2>&1 < /dev/null &) &&
   timeout $deadline sh -c 'until grep -q \"bench:\" /tmp/rpimc-bench.log 2>/dev/null; do sleep 1; done' &&
   sed 's/\x1b\[[0-9;]*m//g' /tmp/rpimc-bench.log | grep -a 'bench:' | tail -1 | sed 's/.*bench: //'") || {
   echo "bench: no result within ${deadline}s; log on $host: /tmp/rpimc-bench.log" >&2

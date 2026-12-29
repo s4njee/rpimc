@@ -1,0 +1,9 @@
+* text=auto
+# Scripts and units run on the Pi, whatever machine checks them out.
+*.sh text eol=lf
+*.py text eol=lf
+*.service text eol=lf
+*.patch text eol=lf
+packaging/pi/config.toml text eol=lf
+docs/spike/scripts/chromium-cmd text eol=lf
+*.ttf binary

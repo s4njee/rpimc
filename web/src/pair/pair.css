@@ -1,0 +1,38 @@
+/* The pairing page is read on a phone, so it drops the TV's fixed canvas. */
+
+:root[data-page='pair'], :root[data-page='pair'] body {
+  width: auto;
+  height: auto;
+  min-height: 100%;
+  overflow: auto;
+  cursor: auto;
+}
+
+.pair { display: grid; place-items: center; min-height: 100vh; padding: 24px; }
+.pair form { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 18px; }
+.pair h1 { font-size: 30px; font-weight: 800; letter-spacing: -0.02em; }
+.pair p { font-size: 17px; line-height: 1.5; color: var(--ink-body); }
+.pair label { display: flex; flex-direction: column; gap: 8px; font-size: 15px; font-weight: 600; color: var(--ink-muted); }
+.pair input {
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--chip-border);
+  background: var(--chip-fill);
+  color: var(--ink);
+  font: 500 18px var(--font);
+}
+.pair .pair-code { font-size: 30px; font-weight: 700; letter-spacing: 0.3em; text-align: center; }
+.pair input:focus-visible, .pair button:focus-visible { outline: 3px solid var(--accent-ring); outline-offset: 2px; }
+.pair button {
+  padding: 15px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 700 18px var(--font);
+  cursor: pointer;
+}
+.pair button.quiet { background: none; color: var(--accent-text); font-weight: 600; }
+.pair button:disabled { opacity: 0.45; cursor: default; }
+.pair .pair-error { color: var(--ink); font-weight: 600; }

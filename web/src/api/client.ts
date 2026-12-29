@@ -1,9 +1,12 @@
+import { createSignal } from 'solid-js';
 import type { Event } from './generated/Event';
 import type { Health } from './generated/Health';
 import type { MatchCandidate } from './generated/MatchCandidate';
 import type { MatchResponse } from './generated/MatchResponse';
 import type { MovieCard } from './generated/MovieCard';
 import type { MovieDetail } from './generated/MovieDetail';
+import type { PairRequest } from './generated/PairRequest';
+import type { PairResponse } from './generated/PairResponse';
 import type { PlayResponse } from './generated/PlayResponse';
 import type { ReadyReport } from './generated/ReadyReport';
 import type { SeriesCard } from './generated/SeriesCard';
@@ -14,8 +17,13 @@ import type { SeriesMatchResponse } from './generated/SeriesMatchResponse';
 /** The server's error body, surfaced with its message. */
 export class ApiError extends Error {}
 
+/** The server doesn't know this device: only pairing works until it does. */
+const [unpaired, setUnpaired] = createSignal(false);
+export { unpaired, setUnpaired };
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
+  if (res.status === 401) setUnpaired(true);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new ApiError(body.error ?? `${path}: ${res.status}`);
@@ -67,6 +75,9 @@ export const api = {
   playEpisode: (id: number, fromStart: boolean) =>
     post<PlayResponse>(`/api/episodes/${id}/play`, { from_start: fromStart, file_id: null }),
   setEpisodeWatched: (id: number, watched: boolean) => post<void>(`/api/episodes/${id}/watched`, { watched }),
+  /** Shows a code on the TV; `pair` trades it for a cookie. */
+  startPairing: () => post<void>('/api/pair/start'),
+  pair: (req: PairRequest) => post<PairResponse>('/api/pair', req),
   /** Tells the backend the page is up; the HDR handoff waits on this. */
   ready: (report: ReadyReport) => post('/api/ui/ready', report),
   bench: (result: unknown) => post('/api/bench', result),

@@ -12,6 +12,8 @@
 # minutes on a Pi 4 once the build dependencies are installed.
 #
 #   packaging/pi/mpv-build.sh [--force] [--dry-run]
+#   packaging/pi/mpv-build.sh --stage DIR   # for a release: build as any user
+#                                           # and put DIR/opt/rpimc-mpv, not /opt
 set -euo pipefail
 
 # Pinned: bump the tag and commit together, then re-verify on the Pi.
@@ -47,11 +49,15 @@ MESON_OPTS=(
 
 FORCE=0
 DRY_RUN=0
-for arg in "$@"; do
+STAGE=
+while (($#)); do
+  arg=$1
+  shift
   case "$arg" in
+    --stage) STAGE=${1:?--stage needs a folder}; shift ;;
     --force) FORCE=1 ;;
     --dry-run) DRY_RUN=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "mpv-build.sh: unknown argument '$arg'" >&2; exit 2 ;;
   esac
 done
@@ -68,7 +74,12 @@ run() {
   fi
 }
 
-if [[ "$(id -u)" -eq 0 ]]; then
+# Root only builds a release, in CI's container, where there is no sudo.
+as_root() {
+  if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi
+}
+
+if [[ "$(id -u)" -eq 0 && -z "$STAGE" ]]; then
   echo "mpv-build.sh: run as the user rpimc runs as, not root" >&2
   exit 2
 fi
@@ -78,13 +89,13 @@ if [[ ! -f "$PATCH" ]]; then
 fi
 
 WANT="$MPV_COMMIT $(sha256sum "$PATCH" | cut -d' ' -f1)"
-if [[ "$FORCE" -eq 0 && -x "$PREFIX/bin/mpv" && -f "$STAMP" && "$(cat "$STAMP")" == "$WANT" ]]; then
+if [[ "$FORCE" -eq 0 && -z "$STAGE" && -x "$PREFIX/bin/mpv" && -f "$STAMP" && "$(cat "$STAMP")" == "$WANT" ]]; then
   log "HDR mpv up to date: $PREFIX/bin/mpv ($MPV_TAG + overlay-hdr.patch)"
   exit 0
 fi
 
 log "build dependencies"
-run sudo apt-get install -y "${BUILD_DEPS[@]}"
+run as_root apt-get install -y "${BUILD_DEPS[@]}"
 
 log "mpv $MPV_TAG source -> $SRC"
 if [[ ! -d "$SRC/.git" ]]; then
@@ -129,6 +140,14 @@ JOBS=$(( MEM_MB / 1536 ))
 log "build (-j$JOBS)"
 run nice -n 10 ninja -C "$SRC/build" -j "$JOBS"
 
+if [[ -n "$STAGE" ]]; then
+  log "stage -> $STAGE$PREFIX"
+  DESTDIR="$STAGE" meson install -C "$SRC/build" --quiet
+  mkdir -p "$STAGE$(dirname "$STAMP")"
+  printf '%s\n' "$WANT" > "$STAGE$STAMP"
+  log "done"
+  exit 0
+fi
 log "install -> $PREFIX"
 run sudo meson install -C "$SRC/build" --quiet
 if [[ "$DRY_RUN" -eq 1 ]]; then

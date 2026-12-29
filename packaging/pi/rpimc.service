@@ -1,5 +1,5 @@
 # rpimc: starts at boot without a login and owns the display.
-# tools/deploy.sh fills @USER@, @UID@ and @HOME@ and installs this as
+# install.sh fills @USER@, @UID@ and @HOME@ and installs this as
 # /etc/systemd/system/rpimc.service.
 
 [Unit]
@@ -10,12 +10,12 @@ Requires=seatd.service
 
 [Service]
 User=@USER@
-WorkingDirectory=@HOME@/rpimc
+WorkingDirectory=@HOME@
 # PipeWire and cage's Wayland socket live in the user's runtime dir, which
 # lingering keeps alive with nobody logged in.
 Environment=XDG_RUNTIME_DIR=/run/user/@UID@
 Environment=RUST_LOG=info
-ExecStart=@HOME@/rpimc/bin/rpimc serve
+ExecStart=/opt/rpimc/bin/rpimc serve
 # rpimc stops cage and Chromium itself on SIGTERM.
 KillMode=mixed
 TimeoutStopSec=15

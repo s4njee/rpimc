@@ -4,16 +4,17 @@
 //! Types the UI reads derive `ts_rs::TS`; `cargo test` writes their
 //! TypeScript into `web/src/api/generated/`.
 
+mod auth;
 mod events;
 mod library;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::State;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router, middleware};
 use rpimc_library::Library;
 use rpimc_player::{Player, PlayerStatus};
 use rpimc_scrape::Http;
@@ -24,6 +25,7 @@ use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tower_http::services::{ServeDir, ServeFile};
 use ts_rs::TS;
 
+use auth::{Auth, Client};
 pub use events::Event;
 
 /// Shared state behind every route.
@@ -47,6 +49,7 @@ pub struct AppState {
     /// Fetches episode stills when first shown.
     http: Arc<dyn Http>,
     scrape_wake: Arc<Notify>,
+    auth: Auth,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -92,6 +95,8 @@ pub struct Services {
     pub http: Arc<dyn Http>,
     /// Tells the scraper a film was queued.
     pub scrape_wake: Arc<Notify>,
+    /// Where paired devices are kept; None forgets them on exit.
+    pub devices: Option<PathBuf>,
 }
 
 impl AppState {
@@ -106,6 +111,7 @@ impl AppState {
             anime_titles,
             http,
             scrape_wake,
+            devices,
         } = services;
         let player_status = events::forward_player(&player, events.clone());
         Arc::new(Self {
@@ -123,6 +129,7 @@ impl AppState {
             anime_titles,
             http,
             scrape_wake,
+            auth: Auth::load(devices),
         })
     }
 
@@ -132,18 +139,20 @@ impl AppState {
     }
 }
 
-/// The API under `/api`, and the built UI (with index.html for unknown
+/// The API under `/api`, which only this machine and paired devices may use
+/// (see `auth`; serve it with connect info), and the built UI (with index.html for unknown
 /// paths, so client-side routes survive a reload).
 pub fn router(state: Arc<AppState>, web_dir: &Path) -> Router {
     let ui = ServeDir::new(web_dir).fallback(ServeFile::new(web_dir.join("index.html")));
-    Router::new()
+    let api = Router::new()
         .route("/api/health", get(health))
         .route("/api/ui/ready", post(ui_ready))
         .route("/api/bench", post(bench))
         .route("/api/events", get(events::stream))
+        .merge(auth::routes())
         .merge(library::routes())
-        .fallback_service(ui)
-        .with_state(state)
+        .route_layer(middleware::from_fn_with_state(state.clone(), auth::guard));
+    api.fallback_service(ui).with_state(state)
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<Health> {
@@ -155,14 +164,18 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Health> {
     })
 }
 
+/// Only the TV's own page counts: a phone's must not end a handoff's wait.
 async fn ui_ready(
     State(state): State<Arc<AppState>>,
+    Extension(client): Extension<Client>,
     Json(report): Json<ReadyReport>,
 ) -> Json<UiReady> {
-    state.ui_ready.send_modify(|r| {
-        r.count += 1;
-        r.load_ms = report.load_ms;
-    });
+    if client == Client::Local {
+        state.ui_ready.send_modify(|r| {
+            r.count += 1;
+            r.load_ms = report.load_ms;
+        });
+    }
     Json(state.ui_ready.borrow().clone())
 }
 

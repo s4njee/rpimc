@@ -1,0 +1,36 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`/opt/rpimc/bin/rpimc --version`"
+    validations: { required: true }
+  - type: input
+    id: hardware
+    attributes:
+      label: Pi and TV
+      placeholder: Pi 5 8 GB, LG C2
+  - type: textarea
+    id: file
+    attributes:
+      label: If a file plays wrongly, its format
+      description: "`ffprobe -hide_banner FILE`"
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: "`journalctl -u rpimc -n 200 --no-pager`. It names your files and shares: remove what you would rather not publish."
+      render: text

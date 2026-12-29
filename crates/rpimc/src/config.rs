@@ -167,18 +167,33 @@ fn xdg(var: &str, home_relative: &str) -> PathBuf {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
+    /// Loopback serves only this machine. "0.0.0.0:8787" lets phones and
+    /// other browsers on the network in, once paired with a code from the TV.
     pub listen: SocketAddr,
-    /// The built UI (`web/dist`).
+    /// The built UI. Default: `web` in the installed program's folder, else
+    /// `web/dist`, where a build in the repository puts it.
     pub web_dir: PathBuf,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            listen: SocketAddr::from(([0, 0, 0, 0], 8787)),
-            web_dir: PathBuf::from("web/dist"),
+            listen: SocketAddr::from(([127, 0, 0, 1], 8787)),
+            web_dir: installed_web_dir().unwrap_or_else(|| PathBuf::from("web/dist")),
         }
     }
+}
+
+/// `web/` beside the `bin/` this program runs from (/opt/rpimc/web).
+fn installed_web_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let web = exe.parent()?.parent()?.join("web");
+    web.join("index.html").exists().then_some(web)
+}
+
+/// Paired phones and browsers, beside the library.
+pub fn devices_path() -> PathBuf {
+    xdg("XDG_DATA_HOME", ".local/share").join("rpimc/devices.json")
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -235,6 +250,10 @@ mod tests {
         assert_eq!(config.display.mode, DisplayMode::Cage);
         assert_eq!(config.display.cage.scale, 2);
         assert_eq!(config.server.listen.port(), 8787);
+        assert!(
+            config.server.listen.ip().is_loopback(),
+            "not open by default"
+        );
         assert_eq!(
             config.library.sources[0].kind,
             rpimc_library::SourceKind::Movies
@@ -263,5 +282,48 @@ mod tests {
     #[test]
     fn unknown_keys_are_errors() {
         assert!(toml::from_str::<Config>("[display]\nmoed = \"cage\"").is_err());
+    }
+
+    /// The keys a section accepts, as serde lists them when it meets one it
+    /// does not know.
+    fn keys<T: serde::de::DeserializeOwned>(section: &str) -> Vec<String> {
+        let error = match toml::from_str::<T>(&format!("{section}\nno_such_key = 1")) {
+            Ok(_) => panic!("{section} accepts unknown keys"),
+            Err(e) => e.message().to_owned(),
+        };
+        let (_, expected) = error.split_once("expected").expect(&error);
+        expected
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn every_key_is_documented() {
+        let doc = include_str!("../../../docs/configuration.md");
+        let documented = |heading: &str, keys: Vec<String>| {
+            let (_, rest) = doc
+                .split_once(&format!("\n## {heading}\n"))
+                .unwrap_or_else(|| panic!("docs/configuration.md has no section {heading}"));
+            let section = rest.split("\n## ").next().unwrap();
+            for key in keys {
+                assert!(
+                    section.contains(&format!("`{key}`")),
+                    "docs/configuration.md: {heading} does not mention `{key}`"
+                );
+            }
+        };
+        let tables = keys::<Config>("");
+        assert!(tables.len() >= 6, "{tables:?}");
+        for table in &tables {
+            let section = format!("[{table}]");
+            documented(&format!("`{section}`"), keys::<Config>(&section));
+        }
+        for section in ["[display.cage]", "[[library.sources]]", "[player.hdr]"] {
+            documented(&format!("`{section}`"), keys::<Config>(section));
+        }
+        documented("Provider keys", keys::<Secrets>(""));
     }
 }

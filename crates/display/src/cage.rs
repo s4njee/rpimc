@@ -2,7 +2,7 @@ use serde::Deserialize;
 
 /// How cage and the Chromium kiosk inside it are launched.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CageConfig {
     pub cage: String,
     pub chromium: String,

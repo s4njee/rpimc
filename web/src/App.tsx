@@ -5,6 +5,7 @@ import { MovieDetailPage } from './movies/MovieDetailPage';
 import { MoviesPage } from './movies/MoviesPage';
 import { SeriesDetailPage } from './series/SeriesDetailPage';
 import { SeriesPage } from './series/SeriesPage';
+import { PairingCode } from './pair/PairingCode';
 import type { Direction } from './nav/nav';
 import { activate, back, nav, toast, toastText, trap } from './ui';
 
@@ -186,6 +187,7 @@ export function App() {
         <span><kbd>F</kbd> FPS</span>
       </footer>
 
+      <PairingCode />
       <Show when={hud()}>{(text) => <div class="hud">{text()}</div>}</Show>
       <Show when={toastText()}>{(text) => <div class="toast">{text()}</div>}</Show>
     </>

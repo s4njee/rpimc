@@ -3,6 +3,7 @@ mod library_task;
 mod shares_task;
 
 use std::io::IsTerminal;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -186,12 +187,15 @@ async fn start(config: &Config, ui_query: &str) -> Result<Running> {
         anime_titles: config.scrape.anime_titles(),
         http,
         scrape_wake,
+        devices: Some(config::devices_path()),
     };
     let state = AppState::new(host, mode, services);
     let listener = TcpListener::bind(config.server.listen)
         .await
         .with_context(|| format!("binding {}", config.server.listen))?;
     let app = rpimc_server::router(state.clone(), &config.server.web_dir);
+    // The peer's address tells the TV's own browser from other machines.
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await });
     info!(listen = %config.server.listen, web = %config.server.web_dir.display(), "serving");
     Ok(Running { state, display })

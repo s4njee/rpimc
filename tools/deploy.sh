@@ -3,12 +3,12 @@
 #
 #   tools/deploy.sh                  # cross-build, build the UI, copy, restart the service
 #   tools/deploy.sh --no-web         # skip the UI build (Rust-only change)
-#   tools/deploy.sh --install-check  # also show what packaging/pi/install.sh would change
-#   tools/deploy.sh --install        # also run it: packages, CMA, HDR player, boot service
+#   tools/deploy.sh --install-check  # copy only, and show what a full install would change
+#   tools/deploy.sh --install        # full install: packages, CMA, HDR player, boot service
 #
 # PI is the Pi's address: export PI=raspberrypi.local
-# Installs to ~/rpimc/{bin,web,packaging} on the Pi; the config at
-# ~/.config/rpimc/config.toml is created once and never overwritten.
+# For developers: it installs a build of this checkout the way a release
+# installs (tools/package.sh, then packaging/pi/install.sh on the Pi).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,23 +27,14 @@ done
 cargo pi
 [[ $web == 1 ]] && tools/web-build.sh
 
-ssh "$host" 'mkdir -p rpimc/bin rpimc/web rpimc/packaging .config/rpimc'
-rsync -az target/aarch64-unknown-linux-gnu/release/{rpimc,rpimc-mount} "$host:rpimc/bin/"
-rsync -az --delete web/dist/ "$host:rpimc/web/"
-rsync -az --delete packaging/pi/ "$host:rpimc/packaging/pi/"
-
-# First deploy only: the config is the owner's to edit afterwards.
-ssh "$host" 'test -f .config/rpimc/config.toml' || \
-  sed "s|@HOME@|$(ssh "$host" 'echo $HOME')|g" packaging/pi/config.toml | ssh "$host" 'cat > .config/rpimc/config.toml'
+package=target/package/rpimc
+tools/package.sh "$package"
+staged=.cache/rpimc/deploy
+ssh "$host" "mkdir -p $staged"
+rsync -az --delete "$package/" "$host:$staged/"
 
 case $install in
-  run) ssh -t "$host" 'rpimc/packaging/pi/install.sh' ;;
-  check) ssh "$host" 'rpimc/packaging/pi/install.sh --dry-run' ;;
+  run) ssh -t "$host" "$staged/packaging/pi/install.sh" ;;
+  check) ssh -t "$host" "$staged/packaging/pi/install.sh --dry-run" ;;
+  *) ssh -t "$host" "$staged/packaging/pi/install.sh --files-only" ;;
 esac
-
-if ssh "$host" 'systemctl is-enabled --quiet rpimc.service 2>/dev/null'; then
-  ssh "$host" 'sudo systemctl restart rpimc.service'
-  echo "restarted rpimc.service on $host"
-else
-  echo "installed on $host (no boot service yet: tools/deploy.sh --install)"
-fi
