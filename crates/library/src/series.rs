@@ -186,6 +186,7 @@ impl Library {
     }
 
     pub fn set_episode_file_watched(&self, file_id: i64) -> Result<()> {
+        let _durable = self.durable()?;
         self.db.lock().execute(
             "INSERT INTO episode_playstate (episode_id, position_s, watched, play_count, last_played)
              SELECT DISTINCT episode_id, 0, 1, 1, ?2 FROM episode_media WHERE id = ?1
@@ -469,6 +470,7 @@ impl Library {
         position_s: f64,
         duration_s: Option<f64>,
     ) -> Result<()> {
+        let _durable = self.durable()?;
         match item {
             Item::Movie(id) => self.save_progress(id, position_s, duration_s),
             Item::File(id) => self.save_loose_progress(id, position_s, duration_s),
@@ -485,6 +487,7 @@ impl Library {
     }
 
     pub fn set_item_watched(&self, item: Item, watched: bool) -> Result<()> {
+        let _durable = self.durable()?;
         match item {
             Item::Movie(id) => self.set_watched(id, watched),
             Item::File(id) => self.set_loose_watched(id, watched),

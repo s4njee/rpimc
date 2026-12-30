@@ -22,6 +22,9 @@ before powering up. Leave the Pi booting to the console without auto-login.
 
 Use a trusted LAN. The [sample configuration](packaging/pi/config.toml)
 listens on all interfaces on port 8787 and discovers NFS and SMB shares.
+Other devices reach only the phone page for entering provider keys, with a code
+shown on the TV; keys cross the network unencrypted. `lan_control = true` under
+`[server]` also lets them browse the library and control playback.
 For a local-only setup, set `listen = "127.0.0.1:8787"` under `[server]` and
 `discover = false` under `[shares]` after deployment. This disables phone pairing.
 
@@ -187,7 +190,7 @@ queued titles. The next playback uses the saved audio and HDR preferences.
 | `tools/deploy.sh --no-web` | Updates binaries and packaging, preserves the deployed UI and restarts an enabled service. |
 | `tools/deploy.sh --install` | Also applies package, helper, HDR player and boot service changes. |
 
-These commands use the exported `PI` from step 1. The default is `raspberrypi.local`.
+These commands use the exported `PI` from step 1. The default is `neo.local`.
 To diagnose a blank screen or apply a config change, use SSH.
 
 ```sh
@@ -195,6 +198,24 @@ ssh -t "$PI" 'sudo systemctl status rpimc.service --no-pager'
 ssh -t "$PI" 'sudo journalctl -b -u rpimc.service -n 100 --no-pager'
 ssh -t "$PI" 'sudo systemctl restart rpimc.service'
 ```
+
+### Go back to the previous version
+
+Every deploy first saves the installed version on the Pi, with its settings
+and an archive of the library, and keeps the last five. If an update
+misbehaves, go back to the one before it:
+
+```sh
+ssh -t "$PI" 'rpimc/versions.sh restore'
+```
+
+Sources, manual matches, watched flags and resume times made since the update
+are kept when the older version can read them. Otherwise the library returns
+to the state it had at the update; add `--library` to choose that yourself.
+The version you leave is saved too, so running `restore` again undoes it.
+`rpimc/versions.sh list` shows the saved versions, and `restore NAME` picks
+one. Provider keys stay in `secrets.toml`, untouched, and missing artwork is
+downloaded again.
 
 ### Recover a missing menu
 

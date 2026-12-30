@@ -4,6 +4,9 @@
 [server]
 listen = "0.0.0.0:8787"
 web_dir = "@HOME@/rpimc/web"
+# true lets other devices on the network browse the library and control
+# playback. Off, they reach only the phone page for provider keys.
+# lan_control = true
 
 [display]
 mode = "cage"
