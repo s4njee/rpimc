@@ -1,9 +1,10 @@
 //! Network shares found by zeroconf (plan.md L1.2).
 //!
 //! Servers are found through mDNS/DNS-SD (`avahi-browse`): any host
-//! advertising `_nfs._tcp` or `_smb._tcp`. Each one is then asked for its
-//! NFS exports (`showmount`, plus paths an `_nfs._tcp` advert names) and SMB
-//! shares (`smbclient -L`). Shares named like a library folder become
+//! advertising `_xsfs._tcp`, `_nfs._tcp` or `_smb._tcp`. An xsfs advert names
+//! its exports. The others are asked for NFS exports (`showmount`, plus paths an `_nfs._tcp` advert names) and SMB
+//! shares (`smbclient -L`). The same folder over several protocols is one
+//! share at one mount point: xs is used first, then NFS, then SMB. Shares named like a library folder become
 //! sources; mounting is done by the root helper `rpimc-mount`, which applies
 //! the same checks as this crate (see [`check`]).
 
@@ -11,6 +12,7 @@ pub mod address;
 pub mod check;
 pub mod discover;
 mod network;
+pub mod xs;
 
 pub use network::{Network, Remote};
 
@@ -23,6 +25,8 @@ use ts_rs::TS;
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum Protocol {
+    /// xsfs, the network filesystem of the xs tools (crates/xsfs).
+    Xs,
     Nfs,
     Smb,
 }
@@ -30,8 +34,18 @@ pub enum Protocol {
 impl Protocol {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Xs => "xs",
             Self::Nfs => "nfs",
             Self::Smb => "smb",
+        }
+    }
+
+    /// Which to use when a server offers a folder several ways; lowest first.
+    fn rank(self) -> u8 {
+        match self {
+            Self::Xs => 0,
+            Self::Nfs => 1,
+            Self::Smb => 2,
         }
     }
 }
@@ -53,7 +67,7 @@ pub struct Share {
     /// The server's mDNS name, e.g. "freya.local".
     pub host: String,
     pub protocol: Protocol,
-    /// The NFS export path ("/mnt/raid6/movies") or SMB share name ("tmp").
+    /// The xsfs export ("anime"), NFS export path ("/mnt/raid6/movies") or SMB share name ("tmp").
     pub remote: String,
     /// The name the share goes by: the export's last path component or the
     /// SMB share name.
@@ -63,6 +77,10 @@ pub struct Share {
     #[serde(skip)]
     #[ts(skip)]
     pub address: Option<Ipv4Addr>,
+    /// Where an xsfs server listens; 0 for the others.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub port: u16,
 }
 
 impl Share {
@@ -73,7 +91,7 @@ impl Share {
                 .rsplit('/')
                 .next()
                 .unwrap_or(remote),
-            Protocol::Smb => remote,
+            Protocol::Xs | Protocol::Smb => remote,
         };
         Self {
             host: host.to_owned(),
@@ -81,6 +99,7 @@ impl Share {
             remote: remote.to_owned(),
             name: name.to_owned(),
             address: None,
+            port: 0,
         }
     }
 
@@ -110,18 +129,13 @@ pub fn guess_kind(name: &str) -> Option<Kind> {
     }
 }
 
-/// Each mount point once, by host then name: NFS is preferred over an SMB
-/// share of the same name on the same host (faster on Linux, no password).
+/// Each mount point once, by host then name. A folder offered several ways on
+/// one host goes by the best: xs, then NFS (faster than SMB on Linux, and no
+/// password).
 pub fn distinct(shares: &[Share]) -> Vec<Share> {
     let mut kept: Vec<Share> = Vec::new();
     let mut ordered: Vec<&Share> = shares.iter().collect();
-    ordered.sort_by_key(|s| {
-        (
-            s.host.clone(),
-            s.protocol != Protocol::Nfs,
-            s.name.to_lowercase(),
-        )
-    });
+    ordered.sort_by_key(|s| (s.host.clone(), s.protocol.rank(), s.name.to_lowercase()));
     for share in ordered {
         if !kept.iter().any(|k| k.mount_point() == share.mount_point()) {
             kept.push(share.clone());
@@ -168,8 +182,9 @@ mod tests {
     }
 
     #[test]
-    fn library_shares_are_chosen_and_nfs_wins() {
+    fn library_shares_are_chosen_by_protocol() {
         let shares = [
+            Share::new("freya.local", Protocol::Xs, "anime"),
             Share::new("freya.local", Protocol::Smb, "movies"),
             Share::new("freya.local", Protocol::Nfs, "/mnt/raid6"),
             Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/movies"),
@@ -186,7 +201,7 @@ mod tests {
         assert_eq!(
             chosen,
             [
-                ("freya.local:anime".into(), Protocol::Nfs, Kind::Anime),
+                ("freya.local:anime".into(), Protocol::Xs, Kind::Anime),
                 ("freya.local:movies".into(), Protocol::Nfs, Kind::Movies),
                 ("freya.local:tv".into(), Protocol::Nfs, Kind::Shows),
                 ("nas.local:Films".into(), Protocol::Smb, Kind::Movies),

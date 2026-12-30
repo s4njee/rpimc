@@ -25,11 +25,16 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SharesConfig {
-    /// Find NFS/SMB servers by zeroconf and mount their library shares.
+    /// Find xsfs, NFS and SMB servers by zeroconf and mount their library shares.
     pub discover: bool,
     pub every_minutes: u64,
     /// The root mount helper, run through `sudo -n`.
     pub helper: PathBuf,
+    /// This machine's xsfs certificate: a folder with ca.pem, client.pem and
+    /// client.key. Unset: `~/.config/rpimc/xsfs`. Without one, folders are
+    /// read over NFS and SMB only.
+    pub xsfs_certificates: Option<PathBuf>,
+    /// xsync's `xs`, for `[[shares.xsync]]`.
     pub xs_binary: PathBuf,
     pub xsync: Vec<XsyncSource>,
 }
@@ -42,12 +47,29 @@ pub struct XsyncSource {
     pub kind: rpimc_library::SourceKind,
 }
 
+impl SharesConfig {
+    /// How to mount the xsfs shares zeroconf finds.
+    pub fn xsfs(&self) -> rpimc_shares::xs::Tools {
+        rpimc_shares::xs::Tools {
+            // Deployed next to rpimc itself.
+            program: std::env::current_exe()
+                .unwrap_or_default()
+                .with_file_name("rpimc-xsfs"),
+            certificates: self
+                .xsfs_certificates
+                .clone()
+                .unwrap_or_else(|| xdg("XDG_CONFIG_HOME", ".config").join("rpimc/xsfs")),
+        }
+    }
+}
+
 impl Default for SharesConfig {
     fn default() -> Self {
         Self {
             discover: false,
             every_minutes: 5,
             helper: PathBuf::from("/usr/local/libexec/rpimc-mount"),
+            xsfs_certificates: None,
             xs_binary: PathBuf::from("xs"),
             xsync: Vec::new(),
         }

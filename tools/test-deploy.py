@@ -25,7 +25,7 @@ with TemporaryDirectory() as tmp:
     shutil.copytree(ROOT / "packaging/pi", work / "packaging/pi")
     release = work / "target/aarch64-unknown-linux-gnu/release"
     release.mkdir(parents=True)
-    for binary in ("rpimc", "rpimc-mount"):
+    for binary in ("rpimc", "rpimc-mount", "rpimc-xsfs"):
         # Stands in for `rpimc backup export ARCHIVE`.
         script(release / binary, 'echo archive > "$3"')
     script(commands / "cargo", 'test "$*" = "pi --locked"')

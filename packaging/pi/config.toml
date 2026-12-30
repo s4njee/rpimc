@@ -21,9 +21,11 @@ output_mode = "3840x2160@60"
 scale = 2
 
 [shares]
-# Find NFS/SMB servers by zeroconf and mount their movies, tv and anime
+# Find xsfs, NFS and SMB servers by zeroconf and mount their movies, tv and anime
 # shares read-only under /media/rpimc (the helper is set up by install.sh).
 discover = true
+# This Pi's certificate for xsfs servers: ca.pem, client.pem and client.key.
+# xsfs_certificates = "/home/me/.config/rpimc/xsfs"
 # xs_binary = "/usr/local/bin/xs"
 # An xs target is passed to the user-owned `xs mount --serve-only` process.
 # [[shares.xsync]]

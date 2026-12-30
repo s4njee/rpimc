@@ -72,7 +72,7 @@ home=$HOME
 
 log "packages"
 packages=(ca-certificates cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse
-  nfs-common cifs-utils smbclient avahi-utils)
+  nfs-common fuse3 cifs-utils smbclient avahi-utils)
 missing=()
 for p in "${packages[@]}"; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")

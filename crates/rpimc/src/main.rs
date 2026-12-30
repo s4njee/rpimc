@@ -76,6 +76,7 @@ struct Running {
     state: Arc<AppState>,
     display: Supervisor,
     _library_lock: std::fs::File,
+    network: Option<Arc<rpimc_shares::Network>>,
     xsync: Option<(
         tokio::sync::oneshot::Sender<()>,
         tokio::task::JoinHandle<()>,
@@ -150,6 +151,13 @@ async fn run() -> Result<bool> {
     };
     running.state.player.shutdown().await;
     running.display.shutdown().await?;
+    if let Some(network) = &running.network
+        && tokio::time::timeout(Duration::from_secs(8), network.shutdown())
+            .await
+            .is_err()
+    {
+        tracing::warn!("unmounting xsfs shares took too long");
+    }
     if let Some((stop, task)) = running.xsync.take() {
         let _ = stop.send(());
         let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
@@ -261,10 +269,12 @@ async fn start(
         };
         (stop, tokio::spawn(xsync.run(stop_rx)))
     });
-    let network = config
-        .shares
-        .discover
-        .then(|| Arc::new(rpimc_shares::Network::new(config.shares.helper.clone())));
+    let network = config.shares.discover.then(|| {
+        Arc::new(rpimc_shares::Network::new(
+            config.shares.helper.clone(),
+            config.shares.xsfs(),
+        ))
+    });
     if let Some(network) = &network {
         tokio::spawn(
             shares_task::SharesTask {
@@ -298,7 +308,7 @@ async fn start(
         anime_titles: config.scrape.anime_titles(),
         http,
         scrape_wake,
-        network,
+        network: network.clone(),
         recent_errors,
         settings: Some(settings),
     };
@@ -342,6 +352,7 @@ async fn start(
         display,
         _library_lock: library_lock,
         xsync,
+        network,
     })
 }
 

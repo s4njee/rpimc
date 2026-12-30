@@ -46,7 +46,7 @@ ssh "$host" 'mkdir -p rpimc/bin rpimc/web rpimc/packaging .config/rpimc'
 # Keep the installed version and its library: versions.sh restore goes back.
 rsync -az packaging/pi/versions.sh "$host:rpimc/versions.sh"
 ssh "$host" 'rpimc/versions.sh save'
-rsync -az target/aarch64-unknown-linux-gnu/release/{rpimc,rpimc-mount} "$host:rpimc/bin/"
+rsync -az target/aarch64-unknown-linux-gnu/release/{rpimc,rpimc-mount,rpimc-xsfs} "$host:rpimc/bin/"
 if [[ $web == 1 ]]; then
   rsync -az --delete web/dist/ "$host:rpimc/web/"
 fi

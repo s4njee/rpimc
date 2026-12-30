@@ -62,6 +62,15 @@ pub fn nfs_path(p: &str) -> Result<&str, String> {
     }
 }
 
+/// An xsfs export's name ("anime").
+pub fn export(e: &str) -> Result<&str, String> {
+    if e.len() <= 80 && plain(e, false) {
+        Ok(e)
+    } else {
+        Err(format!("{e:?} is not an export name"))
+    }
+}
+
 /// A visible SMB share name ("tmp", "Films"); hidden `$` shares are refused.
 pub fn smb_share(s: &str) -> Result<&str, String> {
     if s.len() <= 80 && plain(s, true) && !s.ends_with('$') {
@@ -144,6 +153,10 @@ mod tests {
             "/mnt//x",
         ] {
             assert!(nfs_path(bad).is_err(), "{bad}");
+        }
+        assert!(export("anime").is_ok());
+        for bad in ["", "-o", "a/b", "..", "a b"] {
+            assert!(export(bad).is_err(), "{bad}");
         }
         assert!(smb_share("TV Shows").is_ok());
         for bad in ["IPC$", "", "a/b", "..", "-o"] {

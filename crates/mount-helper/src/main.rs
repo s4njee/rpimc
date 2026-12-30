@@ -2,6 +2,7 @@
 //!
 //!     rpimc-mount mount nfs <host> <export-path> [<address>]
 //!     rpimc-mount mount smb <host> <share> [<address>]
+//!     rpimc-mount prepare <host> <name>
 //!     rpimc-mount unmount <mount-point>
 //!
 //! rpimc runs this through a sudoers rule for this binary alone, so every
@@ -36,9 +37,10 @@ fn main() -> ExitCode {
             ["mount", "smb", host, share] => mount_smb(host, share, None),
             ["mount", "smb", host, share, address] => mount_smb(host, share, Some(address)),
             ["mount", "xsync", slug, port] => mount_xsync(slug, port),
+            ["prepare", host, name] => prepare(host, name),
             ["unmount", target] => unmount(target),
             _ => Err(
-                "usage: rpimc-mount mount nfs|smb <host> <path|share> [<address>] | mount xsync <name> <port> | unmount <mount-point>"
+                "usage: rpimc-mount mount nfs|smb <host> <path|share> [<address>] | mount xsync <name> <port> | prepare <host> <name> | unmount <mount-point>"
                     .into(),
             ),
         }
@@ -69,6 +71,30 @@ fn mount_xsync(name: &str, port: &str) -> Result<String, String> {
     run_mount("nfs", &options, "127.0.0.1:/", target)
 }
 
+/// Makes a mount point that belongs to the user rpimc runs as, so that
+/// `rpimc-xsfs` can mount there without root: fusermount3 asks for that.
+fn prepare(host: &str, name: &str) -> Result<String, String> {
+    let target = check::mount_point(check::host(host)?, check::export(name)?);
+    if mounted_source(&target).is_some() {
+        return Err(format!("{target} is already mounted"));
+    }
+    let path = Path::new(&target);
+    // One an earlier session left, if it is empty.
+    let _ = std::fs::remove_dir(path);
+    ensure_mount_directory(path)?;
+    std::os::unix::fs::chown(path, Some(sudo_id("SUDO_UID")?), Some(sudo_id("SUDO_GID")?))
+        .map_err(|e| format!("giving {target} to its user: {e}"))?;
+    Ok(target)
+}
+
+/// Who called sudo.
+fn sudo_id(var: &str) -> Result<u32, String> {
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| format!("{var} missing: run through sudo"))
+}
+
 /// The source mounted at `target`, if anything is (from mountinfo).
 fn mounted_source(target: &str) -> Option<String> {
     let info = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
@@ -85,6 +111,8 @@ fn run_mount(fstype: &str, options: &str, source: &str, target: &str) -> Result<
         Some(s) => return Err(format!("{target} already has {s} mounted")),
         None => {}
     }
+    // An xsfs session that ended leaves one that is not root's.
+    let _ = std::fs::remove_dir(target);
     ensure_mount_directory(Path::new(target))?;
     let out = Command::new(MOUNT)
         .env_clear()
@@ -151,16 +179,10 @@ fn mount_smb(host: &str, share: &str, address: Option<&str>) -> Result<String, S
     };
     let share = check::smb_share(share)?;
     // Files belong to the user rpimc runs as (sudo says who that is).
-    let id = |var: &str| -> Result<u32, String> {
-        std::env::var(var)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(|| format!("{var} missing: run through sudo"))
-    };
     let options = format!(
         "ro,guest,uid={},gid={},nosuid,nodev,noexec,iocharset=utf8,soft{ip}",
-        id("SUDO_UID")?,
-        id("SUDO_GID")?
+        sudo_id("SUDO_UID")?,
+        sudo_id("SUDO_GID")?
     );
     run_mount(
         "cifs",

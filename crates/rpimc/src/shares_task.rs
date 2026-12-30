@@ -1,4 +1,4 @@
-//! Finds NFS and SMB servers by zeroconf, mounts the shares that look like
+//! Finds xsfs, NFS and SMB servers by zeroconf, mounts the shares that look like
 //! libraries (movies, tv, anime) through the root helper, and adds them as
 //! sources (plan.md L1.2).
 
@@ -48,6 +48,7 @@ impl SharesTask {
 
     /// Returns whether shares were found and every library mounted.
     async fn round(&self) -> bool {
+        self.network.drop_dead().await;
         let shares = discover().await;
         if self.network.set_found(&shares) {
             let _ = self.events.send(Event::Shares);

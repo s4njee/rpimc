@@ -63,7 +63,7 @@ npm --version
 PI="$PI" tools/deploy.sh --install
 ```
 
-The script builds both ARM64 binaries, tests and bundles the UI, then copies
+The script builds the ARM64 binaries, tests and bundles the UI, then copies
 them to `~/rpimc` on the Pi. The [installer](packaging/pi/install.sh) uses
 sudo to install packages, set up seatd and user lingering, enable the boot
 service and install the read-only share mount helper with its sudoers rule.
@@ -137,6 +137,35 @@ The installer should report `nothing to change` on an unchanged Pi. Expect
 The default library and watch history live in `~/.local/share/rpimc/library.db`.
 Keep media outside `~/rpimc/web` and `~/rpimc/packaging/pi`, which deploys mirror
 with deletion.
+
+## Read shares through xs
+
+rpimc can read a server's folders through xsfs, the network filesystem of the
+xs tools, instead of NFS. It finds `xsfs-server` by zeroconf, uses it first, and
+falls back to an NFS export of the same name when xsfs fails. Titles and
+resume points stay the same either way.
+
+On the server, run `xsfs-server` with one `--export NAME=FOLDER` for each
+folder. Use the NFS export's last folder name as NAME. An export stops at the
+edge of its filesystem, so give each ZFS dataset its own. Announce them:
+
+```sh
+avahi-publish --service "$(hostname)" _xsfs._tcp 7470 version=1 \
+  export=anime export=movies export=tv addr=192.168.1.175
+```
+
+`addr` is the address the server listens on. It is needed only when that is
+not one of the addresses of the server's `.local` name.
+
+The Pi needs a certificate signed by the server's CA. Put `ca.pem`,
+`client.pem` and `client.key` in `~/.config/rpimc/xsfs` on the Pi, with the key
+readable by its owner only. Create the key on the Pi, so that it never leaves
+it. The server's certificate must name its `.local` host name. Without these
+files rpimc keeps using NFS and SMB. The journal says `mounted over xsfs`, or
+why it fell back.
+
+xsfs does not show symbolic links, so a film that is only a link in a folder is
+missing there.
 
 ## TV controls
 

@@ -9,18 +9,27 @@ use tracing::{debug, warn};
 
 use crate::{Protocol, Share, address, check};
 
+const XS_SERVICE: &str = "_xsfs._tcp";
+
 /// A resolved DNS-SD advert.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Advert {
     pub service: Protocol,
     pub host: String,
     pub address: String,
-    /// `path=` from an `_nfs._tcp` advert's TXT record (the macOS convention).
-    pub path: Option<String>,
+    pub port: u16,
+    /// `path=` in the TXT record of an `_nfs._tcp` advert (the macOS
+    /// convention).
+    pub paths: Vec<String>,
+    /// From an `_xsfs._tcp` advert: `export=`, once for each, `addr=` and the
+    /// protocol's `version=`.
+    pub exports: Vec<String>,
+    pub given: Vec<String>,
+    pub version: String,
 }
 
-/// Parses `avahi-browse -rptk` output: resolved (`=`) IPv4 lines for NFS
-/// and SMB. IPv6 duplicates the same servers and is skipped.
+/// Parses `avahi-browse -rptk` output: resolved (`=`) IPv4 lines for xs,
+/// NFS and SMB. IPv6 duplicates the same servers and is skipped.
 pub fn parse_avahi(output: &str) -> Vec<Advert> {
     output
         .lines()
@@ -30,20 +39,27 @@ pub fn parse_avahi(output: &str) -> Vec<Advert> {
                 return None;
             }
             let service = match f[4] {
+                XS_SERVICE => Protocol::Xs,
                 "_nfs._tcp" => Protocol::Nfs,
                 "_smb._tcp" => Protocol::Smb,
                 _ => return None,
             };
-            let path = f.get(9).and_then(|txt| {
-                txt.split('"')
-                    .find_map(|t| t.strip_prefix("path="))
+            let txt = |key: &'static str| {
+                let record = f.get(9).copied().unwrap_or_default();
+                record
+                    .split('"')
+                    .filter_map(move |t| t.strip_prefix(key))
                     .map(str::to_owned)
-            });
+            };
             Some(Advert {
                 service,
                 host: f[6].to_lowercase(),
                 address: f[7].to_owned(),
-                path,
+                port: f[8].parse().ok()?,
+                paths: txt("path=").collect(),
+                exports: txt("export=").collect(),
+                given: txt("addr=").collect(),
+                version: txt("version=").next().unwrap_or_default(),
             })
         })
         .collect()
@@ -85,21 +101,38 @@ async fn run(program: &str, args: &[&str], timeout: Duration) -> Option<String> 
     }
 }
 
-/// Every NFS export and SMB share on every server zeroconf finds. A server
+/// The exports in a host's xsfs adverts, with the server's port. An advert is
+/// data from the network, and its parts end up on a command line, so anything
+/// unusual is dropped.
+fn xs_exports(adverts: &[Advert]) -> Vec<(&str, u16)> {
+    let mut exports: Vec<(&str, u16)> = adverts
+        .iter()
+        .filter(|a| a.service == Protocol::Xs && a.version == "1" && a.port != 0)
+        .flat_map(|a| a.exports.iter().map(|e| (e.as_str(), a.port)))
+        .filter(|(e, _)| check::export(e).is_ok())
+        .collect();
+    exports.sort_unstable();
+    exports.dedup_by_key(|(e, _)| *e);
+    exports
+}
+
+/// Every xsfs export, NFS export and SMB share on every server zeroconf finds. A server
 /// that advertises only SMB is still asked for NFS exports, so a NAS needs
 /// no extra advert for its NFS side to be found.
 pub async fn discover() -> Vec<Share> {
     let wait = Duration::from_secs(10);
-    // avahi-browse takes one service type per run: browse both at once.
-    let (nfs, smb) = tokio::join!(
+    // avahi-browse takes one service type per run: browse all at once.
+    let (xs, nfs, smb) = tokio::join!(
+        run("avahi-browse", &["-rptk", XS_SERVICE], wait),
         run("avahi-browse", &["-rptk", "_nfs._tcp"], wait),
         run("avahi-browse", &["-rptk", "_smb._tcp"], wait),
     );
-    if nfs.is_none() && smb.is_none() {
+    if xs.is_none() && nfs.is_none() && smb.is_none() {
         return Vec::new();
     }
     let adverts = parse_avahi(&format!(
-        "{}{}",
+        "{}{}{}",
+        xs.unwrap_or_default(),
         nfs.unwrap_or_default(),
         smb.unwrap_or_default()
     ));
@@ -113,14 +146,25 @@ pub async fn discover() -> Vec<Share> {
     let mut shares = Vec::new();
     for (host, adverts) in hosts {
         let mut candidates = address::addresses(&host).await;
+        let announced = adverts.iter().flat_map(|a| &a.given);
         candidates.extend(
-            adverts
-                .iter()
-                .filter_map(|a| a.address.parse::<Ipv4Addr>().ok())
+            announced
+                .chain(adverts.iter().map(|a| &a.address))
+                .filter_map(|a| a.parse::<Ipv4Addr>().ok())
                 .filter(|a| a.is_private()),
         );
         candidates.sort();
         candidates.dedup();
+        for (export, port) in xs_exports(&adverts) {
+            // It may listen on one of the addresses only.
+            if let Some(address) = address::reachable(&candidates, &[port]).await {
+                shares.push(Share {
+                    address: Some(address),
+                    port,
+                    ..Share::new(&host, Protocol::Xs, export)
+                });
+            }
+        }
         let address = address::reachable(&candidates, &[2049, 111, 445]).await;
         if address.is_none() {
             debug!(%host, ?candidates, "no address answers");
@@ -130,7 +174,11 @@ pub async fn discover() -> Vec<Share> {
             address,
             ..Share::new(&host, protocol, remote)
         };
-        let mut exports: Vec<String> = adverts.iter().filter_map(|a| a.path.clone()).collect();
+        let mut exports: Vec<String> = adverts
+            .iter()
+            .filter(|a| a.service == Protocol::Nfs)
+            .flat_map(|a| a.paths.clone())
+            .collect();
         if let Some(out) = run(
             "/usr/sbin/showmount",
             &["-e", "--no-headers", &server],
@@ -173,18 +221,32 @@ mod tests {
 =;eth0;IPv6;FREYA;_smb._tcp;local;freya.local;fe80::f6ac:116e:fa84:a902;445;
 =;eth0;IPv4;FREYA;_smb._tcp;local;freya.local;192.168.1.99;445;
 =;eth0;IPv4;Media on nas;_nfs._tcp;local;nas.local;192.168.1.20;2049;\"path=/export/media\"
+=;eth0;IPv4;freya;_xsfs._tcp;local;freya.local;192.168.1.217;7470;\"version=1\" \"export=anime\" \"export=../etc\" \"addr=192.168.1.175\" \"addr=8.8.8.8\"
+=;wlan0;IPv4;freya;_xsfs._tcp;local;freya.local;192.168.1.217;7470;\"version=1\" \"export=anime\" \"export=tv\"
+=;eth0;IPv4;later;_xsfs._tcp;local;freya.local;192.168.1.217;7470;\"version=2\" \"export=music\"
 =;eth0;IPv4;Printer;_ipp._tcp;local;printer.local;192.168.1.30;631;
 ";
 
     #[test]
     fn avahi_adverts() {
         let a = parse_avahi(AVAHI);
-        assert_eq!(a.len(), 2);
+        assert_eq!(a.len(), 5);
         assert_eq!(
             (a[0].service, a[0].host.as_str(), a[0].address.as_str()),
             (Protocol::Smb, "freya.local", "192.168.1.99")
         );
-        assert_eq!(a[1].path.as_deref(), Some("/export/media"));
+        assert_eq!(a[1].paths, ["/export/media"]);
+    }
+
+    #[test]
+    fn xs_adverts() {
+        let adverts = parse_avahi(AVAHI);
+        assert_eq!(xs_exports(&adverts), [("anime", 7470), ("tv", 7470)]);
+        assert!(
+            adverts
+                .iter()
+                .any(|a| a.given.contains(&"192.168.1.175".to_owned()))
+        );
     }
 
     #[test]
