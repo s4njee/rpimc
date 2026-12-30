@@ -22,7 +22,9 @@ This checklist covers the [v1 scope and budgets](plan.md) and the [TV interactio
   - [x] Run `cargo test -p rpimc --test startup` for delayed UI availability, unavailable LAN, browser exit and redacted config errors. With a simulated compositor and headless Chromium, verify Home → Movies after a stalled launch and again after a browser exit.
   - [ ] On the Pi with the updated unit, cold boot without networking and verify local navigation. Restart Chromium and verify the menu responds again without intervention. Check the journal for `kiosk UI ready` after each launch. See [startup recovery](README.md#recover-a-missing-menu).
 
-- [ ] **03 · Rehearse upgrade and rollback.** Use [backup export and import](crates/rpimc/src/backup.rs) on a populated older database. Export while running, upgrade, then stop the service and restore the prior build and archive together. Verify sources, manual matches, preferences, watched flags and resume times. Check that keys stay out of the archive, missing artwork recovers, and a corrupt archive or import while running leaves the live library intact.
+- [ ] **03 · Rehearse upgrade and rollback.**
+  - [x] Every deploy saves the installed version with its settings and library, and `~/rpimc/versions.sh restore` goes back to it. `python3 tools/test-versions.py` covers export while running, refused import, a damaged archive, keys left out, rollback with the same and with a newer schema, and undoing a rollback.
+  - [ ] On the Pi, with a populated library: use [backup export and import](crates/rpimc/src/backup.rs) on a populated older database. Export while running, upgrade, then stop the service and restore the prior build and archive together. Verify sources, manual matches, preferences, watched flags and resume times. Check that keys stay out of the archive, missing artwork recovers, and a corrupt archive or import while running leaves the live library intact.
 
 ### Reach the first film from the sofa
 
