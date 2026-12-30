@@ -333,7 +333,7 @@ to run everything on my desktop so that I iterate without the Pi.*
 **L1.2 — Network sources (M).** ✅ Complete. *… so that my NAS libraries appear.*
 - [x] NFS and SMB through the kernel clients, mounted by a root helper with an allowlist (Atrium's mount-helper model); xsync via `xs mount`.
 - [x] xsfs is found by zeroconf (`_xsfs._tcp`) and preferred; NFS takes over for a folder of the same name. xsfs.ko is x86-only, so `crates/xsfs` is a FUSE client. A session that ends is mounted again.
-- [ ] xsfs compared with NFS on neo for streaming, seeking and CPU use. Over a simulated 30 Mbit/s link it streamed 29.8 Mbit/s with a median 1 MB seek of 0.67 s.
+- [x] xsfs compared with NFS on neo, 2026-12-30, one 1080p film over freya's Wi-Fi with nothing else on the link, medians of three rounds. Streaming: xsfs 41.8 Mbit/s, NFS 40.6. Longest wait for a 1 MB read: 237 and 395 ms. A 1 MB seek: 571 and 621 ms (worst 821 and 680). CPU: 10% and 8% of one core. Wi-Fi was the limit for both, so this says nothing about a cable.
 - [x] A stale or unreachable mount never hangs a scan or the UI (time-limited stat in a worker).
 
 **L1.3 — Name parsing (M).** ✅ Complete. *… so that files map to the right titles before any scraper runs.*
