@@ -1207,3 +1207,45 @@ fn invalidated_share_snapshot_rolls_back_matches_and_progress() {
     );
     assert_eq!(f.lib.playstate(id).unwrap().position_s, 420.0);
 }
+
+#[test]
+fn games_are_sorted_by_console_and_keep_when_they_were_played() {
+    let (f, games) = series_fixture("games", SourceKind::Games);
+    let root = PathBuf::from(&games.path);
+    let put = |path: &str, bytes: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    put("snes/Quest, The (USA).sfc", "x");
+    put("snes/Quest, The (USA).zip", "x"); // the same game packed
+    put("psx/Saga (Disc 1).cue", "x");
+    put("psx/Saga (Disc 1).bin", "x");
+    put("psx/Saga (Disc 2).cue", "x");
+    put("psx/Saga.m3u", "Saga (Disc 1).cue\r\nSaga (Disc 2).cue\r\n");
+    put("notes.txt", "x");
+    let stats = f.lib.scan(&games, |_| {}).unwrap();
+    assert_eq!((stats.files, stats.new), (2, 2));
+    let cards = f.lib.games().unwrap();
+    let shown: Vec<_> = cards
+        .iter()
+        .map(|g| (g.title.as_str(), g.console.as_str(), g.detail.as_deref()))
+        .collect();
+    assert_eq!(
+        shown,
+        [("The Quest", "snes", Some("USA")), ("Saga", "psx", None)]
+    );
+
+    let id = cards[0].id;
+    f.lib.set_game_played(id).unwrap();
+    fs::rename(root.join("snes"), root.join("away")).unwrap();
+    fs::remove_file(root.join("away/Quest, The (USA).sfc")).unwrap();
+    f.lib.scan(&games, |_| {}).unwrap();
+    assert!(f.lib.games().unwrap().iter().all(|g| g.id != id));
+    // Back again: the same game, with its history.
+    fs::rename(root.join("away"), root.join("snes")).unwrap();
+    put("snes/Quest, The (USA).sfc", "x");
+    f.lib.scan(&games, |_| {}).unwrap();
+    let back = f.lib.games().unwrap();
+    assert!(back.iter().any(|g| g.id == id && g.last_played.is_some()));
+}

@@ -1,7 +1,8 @@
 # rpimc
 
-rpimc boots a Raspberry Pi 4 or 5 into a TV interface for movies, shows and anime.
-It plays local files and network shares with mpv. You can play a film without
+rpimc boots a Raspberry Pi 4 or 5 into a TV interface for movies, shows, anime
+and games. It plays local files and network shares with mpv, and starts games
+in [retroZ](https://github.com/s4njee/retroZ). You can play a film without
 setting up a metadata provider.
 
 ## Quick start on a Raspberry Pi
@@ -64,7 +65,8 @@ The script builds both ARM64 binaries, tests and bundles the UI, then copies
 them to `~/rpimc` on the Pi. The [installer](packaging/pi/install.sh) uses
 sudo to install packages, set up seatd and user lingering, enable the boot
 service and install the read-only share mount helper with its sudoers rule.
-It builds a separate HDR player in `/opt/rpimc-mpv`. Allow several minutes.
+It builds a separate HDR player in `/opt/rpimc-mpv` and downloads retroZ to
+`/opt/retroz`. Allow several minutes.
 
 If the TV is on `HDMI-A-1` (the port beside the USB-C power socket) and
 supports 4K60, keep the defaults. Otherwise
@@ -152,6 +154,31 @@ the Pi. The service journal lists each remote or gamepad it opens. For
 developer tools, add `?dev` to the kiosk URL to enable F for the FPS meter
 and G for the navigation benchmark.
 
+## Games
+
+Add a folder of games in **Settings → Sources** with the kind **Games**. A
+network share named `games`, `roms` or `emulation` gets that kind by itself.
+Inside it, keep each console's games in a folder of its own, such as `snes`,
+`gba`, `psx` or `arcade`. rpimc sorts games by folder first, then by file
+type. A `.zip` or a disc image outside a console's folder is listed under
+**Other**.
+
+OK starts a game in retroZ, a separate program under its own licence (GPL-2.0).
+Leave it by holding Select and Start on the gamepad for two seconds, holding
+Ctrl+Alt+Shift+Q on a keyboard for two seconds, or pressing Back on the TV remote.
+retroZ's own menu opens with the gamepad's Guide button or Esc.
+
+- Some consoles need BIOS files, for example Sega CD. Put them on the Pi in
+  `~/.local/share/retroZ/retroZ/system`. The
+  [retroZ README](https://github.com/s4njee/retroZ#readme) lists them.
+- retroZ runs with its Vulkan renderer, because the Pi 5's graphics have no
+  desktop OpenGL 3.3. Systems that need OpenGL, such as the Nintendo 64, do
+  not start yet.
+- `[games]` in `config.toml` changes the program, its arguments and its
+  environment.
+- To update retroZ, run
+  `ssh -t "$PI" 'rpimc/packaging/pi/install.sh --update-games'`.
+
 ### Apply changes from the TV
 
 Save provider keys or preferences in Settings. A successful phone submission
@@ -168,7 +195,7 @@ queued titles. The next playback uses the saved audio and HDR preferences.
 | `tools/deploy.sh --install-check` | **Deploys files**, creates missing config, previews system changes and **restarts an enabled service**. |
 | `tools/deploy.sh` | Updates binaries, UI and packaging, then restarts an enabled service. |
 | `tools/deploy.sh --no-web` | Updates binaries and packaging, preserves the deployed UI and restarts an enabled service. |
-| `tools/deploy.sh --install` | Also applies package, helper, HDR player and boot service changes. |
+| `tools/deploy.sh --install` | Also applies package, helper, HDR player, retroZ and boot service changes. |
 
 These commands use the exported `PI` from step 1. The default is `raspberrypi.local`.
 To diagnose a blank screen or apply a config change, use SSH.

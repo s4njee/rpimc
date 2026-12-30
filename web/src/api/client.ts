@@ -1,6 +1,7 @@
 import type { Event } from './generated/Event';
 import type { Folder } from './generated/Folder';
 import type { ContinuingEpisode } from './generated/ContinuingEpisode';
+import type { GameCard } from './generated/GameCard';
 import type { Health } from './generated/Health';
 import type { MatchCandidate } from './generated/MatchCandidate';
 import type { MatchResponse } from './generated/MatchResponse';
@@ -91,6 +92,8 @@ export const api = {
   playEpisode: (id: number, fromStart: boolean) =>
     post<PlayResponse>(`/api/episodes/${id}/play`, { from_start: fromStart, file_id: null, accent: accent() }),
   setEpisodeWatched: (id: number, watched: boolean) => post<void>(`/api/episodes/${id}/watched`, { watched }),
+  games: () => request<GameCard[]>('/api/games'),
+  playGame: (id: number) => post<void>(`/api/games/${id}/play`),
   shares: () => request<ShareList>('/api/files/shares'),
   searchShares: () => post<void>('/api/files/search'),
   folder: (share: string, path: string) => request<Folder>(`/api/files/list?${new URLSearchParams({ share, path })}`),

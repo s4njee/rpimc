@@ -7,6 +7,7 @@ mod anime;
 mod art;
 mod db;
 pub mod episodes;
+mod games;
 mod loose;
 mod meta;
 pub mod names;
@@ -28,6 +29,7 @@ use sha2::{Digest, Sha256};
 use ts_rs::TS;
 
 pub use anime::{AnimeMapRow, EpisodeNumber};
+pub use games::{GameCard, GameFile};
 pub use meta::{
     ArtKind, CastEntry, Job, MatchQuery, MissingArt, MovieDetail, MovieMetadata, Origin,
     RatingEntry,
@@ -48,14 +50,20 @@ pub enum SourceKind {
     Movies,
     Shows,
     Anime,
+    Games,
 }
 
 impl SourceKind {
+    fn is_series(self) -> bool {
+        matches!(self, Self::Shows | Self::Anime)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Movies => "movies",
             Self::Shows => "shows",
             Self::Anime => "anime",
+            Self::Games => "games",
         }
     }
 }
@@ -91,6 +99,8 @@ pub struct PreparedScan {
     source: Source,
     listing: vfs::Listing,
     stable_series_ids: Option<std::collections::HashMap<String, String>>,
+    /// Discs of a games source that a playlist stands for.
+    listed_discs: std::collections::HashSet<PathBuf>,
 }
 
 fn source_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Source> {
@@ -102,6 +112,7 @@ fn source_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Source> {
         kind: match kind.as_str() {
             "shows" => SourceKind::Shows,
             "anime" => SourceKind::Anime,
+            "games" => SourceKind::Games,
             _ => SourceKind::Movies,
         },
         origin: r.get(4)?,
@@ -401,13 +412,21 @@ impl Library {
         let root = Path::new(&source.path);
         let listing =
             vfs::Listing::new(self.vfs.walk_while(root, &mut progress, network, &active)?);
-        let stable_series_ids = (source.kind != SourceKind::Movies)
+        let stable_series_ids = source
+            .kind
+            .is_series()
             .then(|| listing.stable_series_ids(&*self.vfs, root, network, &active))
             .transpose()?;
+        let listed_discs = if source.kind == SourceKind::Games {
+            games::listed_discs(&*self.vfs, &listing, network, &active)?
+        } else {
+            Default::default()
+        };
         Ok(PreparedScan {
             source: source.clone(),
             listing,
             stable_series_ids,
+            listed_discs,
         })
     }
 
@@ -422,6 +441,7 @@ impl Library {
             source,
             listing,
             stable_series_ids,
+            listed_discs,
         } = scan;
         let root = Path::new(&source.path);
         let stable_id_stamp = stable_series_ids.as_ref().map(vfs::stable_id_stamp);
@@ -452,6 +472,7 @@ impl Library {
         }
         let mut stats = match source.kind {
             SourceKind::Movies => scan::scan_movies(&tx, source.id, root, &listing, reparse)?,
+            SourceKind::Games => games::scan_games(&tx, source.id, root, &listing, &listed_discs)?,
             kind => series_scan::scan_series(
                 &tx,
                 source.id,
@@ -470,7 +491,7 @@ impl Library {
                      ON CONFLICT(movie_id, provider) DO UPDATE SET state = 'pending', attempts = 0, next_attempt = 0, last_error = NULL",
                     [source.id],
                 )?;
-            } else {
+            } else if source.kind.is_series() {
                 tx.execute(
                     "INSERT INTO series_job (series_id, provider)
                      SELECT DISTINCT e.series_id, 'local' FROM file f JOIN episode e ON f.episode_id = e.id WHERE f.source_id = ?1 AND f.missing = 0
@@ -479,7 +500,7 @@ impl Library {
                 )?;
             }
         }
-        if reparse && source.kind != SourceKind::Movies {
+        if reparse && source.kind.is_series() {
             // Files may have moved between episodes: match and map again.
             tx.execute(
                 "UPDATE series_job SET state = 'pending', attempts = 0, next_attempt = 0

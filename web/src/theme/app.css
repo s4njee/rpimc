@@ -99,6 +99,8 @@ h1 { font-size: 58px; font-weight: 800; letter-spacing: -0.02em; line-height: 1;
 .chip.active { color: var(--ink); font-weight: 700; }
 .chip.sort { color: var(--accent-text); }
 .chip.focused { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+.games-shelves { flex-wrap: wrap; margin-bottom: 18px; }
+.games-leave { margin: 0 0 24px; font-size: 21px; color: var(--ink-muted); }
 .movie-chooser { position: absolute; z-index: 3; inset: 210px var(--gutter) auto calc(var(--rail-width) + var(--gutter)); display: flex; flex-wrap: wrap; gap: 14px; padding: 28px; border-radius: var(--radius-nav); background: var(--panel); border: 1px solid var(--chip-border); }
 
 /* grid: virtualized (MovieGrid.tsx) and scrolled with a transform so it

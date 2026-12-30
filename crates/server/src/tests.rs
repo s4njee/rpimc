@@ -96,6 +96,10 @@ fn app(name: &str) -> TestApp {
         ))),
         recent_errors: Default::default(),
         settings: None,
+        games: crate::GamesConfig {
+            command: Some("true".into()),
+            ..Default::default()
+        },
     };
     let state = AppState::new("test-host".into(), "none".into(), services);
     pending.start(String::new(), state.ui_ready());

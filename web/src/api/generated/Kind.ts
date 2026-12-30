@@ -3,4 +3,4 @@
 /**
  * What a share holds, guessed from its name.
  */
-export type Kind = "movies" | "shows" | "anime";
+export type Kind = "movies" | "shows" | "anime" | "games";

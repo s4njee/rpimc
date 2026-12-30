@@ -6,6 +6,7 @@
 
 mod events;
 mod files;
+mod games;
 mod library;
 mod settings;
 
@@ -32,6 +33,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use ts_rs::TS;
 
 pub use events::Event;
+pub use games::GamesConfig;
 pub use settings::{RestartRequest, Settings};
 
 #[derive(Clone, Default)]
@@ -81,6 +83,7 @@ pub struct AppState {
     network: Option<Arc<Network>>,
     pub recent_errors: RecentErrors,
     settings: Option<Settings>,
+    games: GamesConfig,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -130,6 +133,8 @@ pub struct Services {
     pub network: Option<Arc<Network>>,
     pub recent_errors: RecentErrors,
     pub settings: Option<Settings>,
+    /// How games are started.
+    pub games: GamesConfig,
 }
 
 impl AppState {
@@ -147,6 +152,7 @@ impl AppState {
             network,
             recent_errors,
             settings,
+            games,
         } = services;
         let player_status = events::forward_player(&player, events.clone());
         Arc::new(Self {
@@ -167,6 +173,7 @@ impl AppState {
             network,
             recent_errors,
             settings,
+            games,
         })
     }
 
@@ -188,6 +195,7 @@ pub fn router(state: Arc<AppState>, web_dir: &Path) -> Router {
         .route("/api/diagnostics/errors", get(recent_errors))
         .merge(library::routes())
         .merge(files::routes())
+        .merge(games::routes())
         .merge(settings::routes())
         .fallback_service(ui)
         .with_state(state)

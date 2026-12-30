@@ -37,6 +37,8 @@ export interface GridHandle {
 export function PosterGrid(props: {
   movies: GridCard[];
   focusId: number | null;
+  /** What OK does, for the hint line. */
+  action?: string;
   ref: (handle: GridHandle) => void;
 }) {
   let viewport!: HTMLDivElement;
@@ -134,7 +136,7 @@ export function PosterGrid(props: {
             const initial = props.movies[indexOf().get(id)!];
             const movie = () => props.movies[indexOf().get(id) ?? -1] ?? initial;
             return (
-              <div class="card" data-focusable data-action="View details" data-id={id} style={position(id)}>
+              <div class="card" data-focusable data-action={props.action ?? 'View details'} data-id={id} style={position(id)}>
                 <div class="poster">
                   <Show when={movie().posterUrl} fallback={<div class="poster-title">{movie().title}</div>}>
                     {(url) => <img src={url()} decoding="async" alt="" />}
