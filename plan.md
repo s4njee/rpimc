@@ -949,3 +949,26 @@ without a Pi; everything here is still to check on neo.
   (more heat); without it 4K60 films play at 1080p60.
 - Built on the 26 December work, which already kept a dropped Play request
   from leaving the screen black and reads remotes during the handoff.
+
+### First run on neo with freya's shares — 2026-12-30
+
+freya was on Wi-Fi (28–36 Mbit/s). No decode drops in H.264 8- and 10-bit
+1080p (software), HEVC 10-bit 1080p, 4K HEVC SDR and 4K HDR10. Menus at
+1080p60: 60 fps, p99 17.4 ms. From that run:
+
+- Probing 17,621 files took the bandwidth films needed. Probes now stop while
+  anything plays and go on after.
+- A film on a share gets 15 s, not 8, to give its details before it plays
+  without them (wrong refresh rate, software HEVC, no HDR).
+- The TV listed PQ but not BT.2020 (HDMI UHD Color off), and mpv then sent HDR
+  frames unmarked. HDR uses the handoff only when the EDID offers both, and is
+  tone-mapped to SDR in cage otherwise. 4K tone mapping is still to measure.
+
+Second run, same day: 1080p had no pauses over Wi-Fi with the probes held, and
+10-bit anime started in 2.2–2.6 s. Tone mapping 4K HDR with `gpu-next` dropped
+993 of 1,446 frames at 4K, 301 of 444 at 1080p; `--vo=gpu --profile=fast` at
+1080p dropped none (18 s). So:
+
+- Tone-mapped films use `--vo=gpu --profile=fast` and a 1080p mode.
+- A share's scan fails after 110 s without a new entry, not 110 s in all; it
+  holds while a film plays; and a share that still answers keeps its health.

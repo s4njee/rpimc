@@ -179,6 +179,9 @@ const UP_NEXT_S: f64 = 10.0;
 const SHARE_STALL: Duration = Duration::from_secs(15);
 const PLAYER_EXIT: Duration = Duration::from_secs(2);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Without the film's details it plays at the wrong rate, and HEVC in
+/// software, so a slow share gets most of the startup time.
+const SHARE_PROBE: Duration = Duration::from_secs(15);
 const MEDIA_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -596,17 +599,20 @@ impl Player {
         let probe = if shares.is_empty() {
             self.probe(item, &files[0]).await
         } else {
-            tokio::time::timeout(Duration::from_secs(8), self.probe(item, &files[0]))
+            tokio::time::timeout(SHARE_PROBE, self.probe(item, &files[0]))
                 .await
-                .unwrap_or_default()
+                .unwrap_or_else(|_| {
+                    warn!("the share is too slow to read the film's details; playing without them");
+                    None
+                })
         };
-        let route = route::choose(
-            probe.as_ref(),
-            inner.owns_display && inner.config.hdr_enabled && inner.config.hdr.is_some(),
-        )?;
+        let route = route::choose(probe.as_ref(), self.can_handoff())?;
 
         status.route = Some(route);
         inner.status.send_replace(status.clone());
+        if let Some(hdr) = probe.as_ref().and_then(|p| p.video.as_ref()?.hdr.as_ref()) {
+            info!(%hdr, ?route, "HDR film (in_compositor means tone-mapped to SDR)");
+        }
 
         let input_conf = inner.socket.with_extension("input.conf");
         let osd_script = inner.socket.with_extension("lua");
@@ -632,7 +638,7 @@ impl Player {
         };
         if route == Route::InCompositor
             && inner.config.match_refresh_rate
-            && let Some(mode) = film_mode(&modes, video).filter(|mode| !mode.current)
+            && let Some(mode) = compositor_mode(&modes, video).filter(|mode| !mode.current)
         {
             // The command can change the mode before it reports success.
             startup.display = Some(DisplayChange::Refresh);
@@ -658,9 +664,12 @@ impl Player {
                 };
                 if inner.owns_display {
                     c.env("WAYLAND_DISPLAY", &inner.config.wayland_display);
-                    if video.is_some_and(|v| v.hdr.as_deref().is_some_and(|hdr| hdr != "dv8.2")) {
+                    if video.is_some_and(tone_mapped) {
+                        // gpu-next drops most frames of a 4K film on a Pi 5.
                         c.args([
-                            "--vo=gpu-next",
+                            "--vo=gpu",
+                            "--gpu-context=wayland",
+                            "--profile=fast",
                             "--target-trc=bt.1886",
                             "--target-prim=bt.709",
                             "--tone-mapping=bt.2390",
@@ -837,6 +846,17 @@ impl Player {
         format!("{} is unreachable", source.name)
     }
 
+    /// Whether HDR can go to the TV as HDR. Otherwise it is tone-mapped.
+    fn can_handoff(&self) -> bool {
+        let config = &self.inner.config;
+        self.inner.owns_display
+            && config.hdr_enabled
+            && config
+                .hdr
+                .as_ref()
+                .is_some_and(|hdr| rpimc_display::tv_takes_hdr(&hdr.connector).unwrap_or(true))
+    }
+
     async fn probe(&self, item: Item, file: &MovieFile) -> Option<Probe> {
         if let Some(probe) = &file.probe {
             return Some(probe.clone());
@@ -933,6 +953,24 @@ impl Player {
             warn!(%error, "restoring the display failed");
         }
     }
+}
+
+/// Whether the compositor route has to turn HDR into SDR. Profile 8.2 has an
+/// SDR base layer.
+fn tone_mapped(video: &VideoStream) -> bool {
+    video.hdr.as_deref().is_some_and(|hdr| hdr != "dv8.2")
+}
+
+/// The film's mode inside cage. A tone-mapped film gets a 1080p one at most:
+/// a Pi 5 can't convert 4K frames for a 4K output in time.
+fn compositor_mode(modes: &[OutputMode], video: Option<&VideoStream>) -> Option<OutputMode> {
+    let video = video?;
+    let (width, height) = if tone_mapped(video) {
+        (video.width.min(1920), video.height.min(1080))
+    } else {
+        (video.width, video.height)
+    };
+    pick_mode(modes, width, height, video.fps())
 }
 
 fn film_mode(modes: &[OutputMode], video: Option<&VideoStream>) -> Option<OutputMode> {
@@ -1039,9 +1077,7 @@ async fn next_episode(
     let previous = previous?.clone();
     let modes = modes.to_vec();
     let lib = player.inner.library.clone();
-    let can_handoff = player.inner.owns_display
-        && player.inner.config.hdr_enabled
-        && player.inner.config.hdr.is_some();
+    let can_handoff = player.can_handoff();
     let match_hdr_mode = route == Some(Route::Handoff)
         && player.inner.config.hdr.as_ref().is_some_and(|hdr| {
             hdr.args
@@ -1072,7 +1108,7 @@ async fn next_episode(
         if route == Some(Route::InCompositor)
             && ((video.fps() - previous.fps()).abs() > 0.01
                 || pi_sdr_args(Some(video)) != pi_sdr_args(Some(&previous))
-                || film_mode(&modes, Some(video)) != film_mode(&modes, Some(&previous))
+                || compositor_mode(&modes, Some(video)) != compositor_mode(&modes, Some(&previous))
                 || video.codec != previous.codec
                 || video.hdr != previous.hdr)
         {
@@ -1340,6 +1376,32 @@ mod tests {
         assert_eq!(args("h264", 3840, 2160, 8), PI_SOFTWARE_ARGS);
         assert_eq!(args("av1", 1920, 1080, 10), PI_SOFTWARE_ARGS);
         assert_eq!(pi_sdr_args(None), PI_SOFTWARE_ARGS);
+    }
+
+    #[test]
+    fn tone_mapped_films_stay_at_1080p() {
+        let mode = |width, height| OutputMode {
+            width,
+            height,
+            mhz: 24_000,
+            current: false,
+        };
+        let modes = [mode(3840, 2160), mode(1920, 1080)];
+        let mut video = VideoStream {
+            width: 3840,
+            height: 1608,
+            fps_num: 24,
+            fps_den: 1,
+            ..Default::default()
+        };
+        assert_eq!(compositor_mode(&modes, Some(&video)), Some(modes[0]));
+        video.hdr = Some("dv8.2".into());
+        assert_eq!(compositor_mode(&modes, Some(&video)), Some(modes[0]));
+        for hdr in ["hdr10", "hlg", "dv8.4"] {
+            video.hdr = Some(hdr.into());
+            assert_eq!(compositor_mode(&modes, Some(&video)), Some(modes[1]));
+        }
+        assert_eq!(film_mode(&modes, Some(&video)), Some(modes[0]), "handoff");
     }
 
     #[test]
