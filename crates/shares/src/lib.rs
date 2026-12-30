@@ -41,6 +41,7 @@ pub enum Kind {
     Movies,
     Shows,
     Anime,
+    Games,
 }
 
 /// One export or share on one server.
@@ -97,6 +98,7 @@ pub fn guess_kind(name: &str) -> Option<Kind> {
         "movies" | "movie" | "films" | "film" => Some(Kind::Movies),
         "tv" | "tv shows" | "tvshows" | "shows" | "series" => Some(Kind::Shows),
         "anime" => Some(Kind::Anime),
+        "games" | "roms" | "emulation" => Some(Kind::Games),
         _ => None,
     }
 }
@@ -141,6 +143,7 @@ mod tests {
         assert_eq!(guess_kind("TV_Shows"), Some(Kind::Shows));
         assert_eq!(guess_kind("tv"), Some(Kind::Shows));
         assert_eq!(guess_kind("anime"), Some(Kind::Anime));
+        assert_eq!(guess_kind("ROMs"), Some(Kind::Games));
         for none in ["raid6", "backup", "tmp", "music", "movies-old"] {
             assert_eq!(guess_kind(none), None, "{none}");
         }

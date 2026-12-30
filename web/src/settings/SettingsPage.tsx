@@ -11,8 +11,8 @@ import type { SourceStatus } from '../library/sourceStatus';
 import { nav, onFocus, toast } from '../ui';
 import { PathKeyboard } from './PathKeyboard';
 
-const KINDS: SourceKind[] = ['movies', 'shows', 'anime'];
-const LABELS = { movies: 'Movies', shows: 'TV Shows', anime: 'Anime' };
+const KINDS: SourceKind[] = ['movies', 'shows', 'anime', 'games'];
+const LABELS = { movies: 'Movies', shows: 'TV Shows', anime: 'Anime', games: 'Games' };
 const TITLE_LANGUAGES = ['auto', 'english', 'romaji', 'native'];
 const BITSTREAM = [['ac3', 'AC-3'], ['eac3', 'E-AC-3'], ['dts', 'DTS'], ['truehd', 'TrueHD']] as const;
 const languageList = (input: string) => input.split(',').map((s) => s.trim()).filter(Boolean);

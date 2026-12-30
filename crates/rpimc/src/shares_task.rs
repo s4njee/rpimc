@@ -1,5 +1,5 @@
 //! Finds NFS and SMB servers by zeroconf, mounts the shares that look like
-//! libraries (movies, tv, anime) through the root helper, and adds them as
+//! libraries (movies, tv, anime, games) through the root helper, and adds them as
 //! sources (plan.md L1.2).
 
 use std::path::{Path, PathBuf};
@@ -109,6 +109,7 @@ fn source_kind(kind: Kind) -> SourceKind {
         Kind::Movies => SourceKind::Movies,
         Kind::Shows => SourceKind::Shows,
         Kind::Anime => SourceKind::Anime,
+        Kind::Games => SourceKind::Games,
     }
 }
 

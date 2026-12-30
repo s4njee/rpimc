@@ -3,6 +3,7 @@ import { api, subscribe } from '../api/client';
 import type { ContinuingEpisode } from '../api/generated/ContinuingEpisode';
 import type { MovieCard } from '../api/generated/MovieCard';
 import type { SeriesCard } from '../api/generated/SeriesCard';
+import type { SourceKind } from '../api/generated/SourceKind';
 import { clock } from '../movies/model';
 import { nav, onFocus, trap } from '../ui';
 import { nearbyIndex, storedView } from '../viewState';
@@ -85,7 +86,7 @@ export function LibraryPage(props: {
   mode: 'home' | 'search';
   hidden: boolean;
   sourceStatus: SourceStatus;
-  onSetup: (kind: MediaSection) => void;
+  onSetup: (kind: SourceKind) => void;
   onOpen: (selection: Selection) => void;
   ref: (focus: (s: Selection) => void) => void;
 }) {

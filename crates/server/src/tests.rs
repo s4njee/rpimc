@@ -96,6 +96,10 @@ fn app(name: &str) -> TestApp {
         ))),
         recent_errors: Default::default(),
         settings: None,
+        games: crate::GamesConfig {
+            command: Some("false".into()),
+            ..Default::default()
+        },
         streetlight: StreetlightConfig {
             client: dir.join("streetlight-client"),
             args: vec!["freya.local".into()],
@@ -399,4 +403,46 @@ async fn streetlight_opens_its_viewer_once_installed() {
     let ended = status.wait_for(|s| s.state == rpimc_player::PlayerState::Idle);
     let ended = tokio::time::timeout(wait, ended).await.unwrap().unwrap();
     assert!(ended.error.is_none());
+}
+
+#[tokio::test]
+async fn games_start_only_while_their_file_is_there() {
+    let app = app("games");
+    let rom = app.dir.join("roms/snes/Quest (USA).sfc");
+    std::fs::create_dir_all(rom.parent().unwrap()).unwrap();
+    std::fs::write(&rom, b"rom").unwrap();
+    let source = SourceConfig {
+        name: "Games".into(),
+        path: app.dir.join("roms"),
+        kind: SourceKind::Games,
+    };
+    let lib = &app.state.library;
+    assert!(lib.add_local_source(&source).unwrap());
+    for source in lib.sources().unwrap() {
+        lib.scan(&source, |_| {}).unwrap();
+    }
+    let (_, games) = get_json(&app, "/api/games").await;
+    assert_eq!(games[0]["title"], "Quest");
+    assert_eq!(games[0]["console"], "snes");
+    let id = games[0]["id"].as_i64().unwrap();
+    let play = |id: i64| {
+        let request = post_json(&format!("/api/games/{id}/play"), "{}");
+        let router = app.router.clone();
+        async move { router.oneshot(request).await.unwrap().status() }
+    };
+    assert_eq!(play(id + 1).await, StatusCode::NOT_FOUND);
+
+    // `false` starts, then fails.
+    assert_eq!(play(id).await, StatusCode::NO_CONTENT);
+    let (_, games) = get_json(&app, "/api/games").await;
+    assert!(games[0]["last_played"].is_i64());
+    let mut status = app.state.player.subscribe();
+    let ended = status.wait_for(|s| s.state == rpimc_player::PlayerState::Idle);
+    let wait = std::time::Duration::from_secs(5);
+    let ended = tokio::time::timeout(wait, ended).await.unwrap().unwrap();
+    assert!(ended.error.is_some());
+    drop(ended);
+
+    std::fs::remove_file(&rom).unwrap();
+    assert_eq!(play(id).await, StatusCode::NOT_FOUND);
 }

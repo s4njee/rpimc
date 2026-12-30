@@ -300,6 +300,7 @@ async fn start(
         network,
         recent_errors,
         settings: Some(settings),
+        games: config.games.clone(),
         streetlight: config.streetlight.clone(),
     };
     let state = AppState::new(host, mode, services);

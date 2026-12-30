@@ -1,10 +1,12 @@
 import { type JSX, Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
 import { ApiError, api, subscribe } from './api/client';
+import type { SourceKind } from './api/generated/SourceKind';
 import type { PlayerStatus } from './api/generated/PlayerStatus';
 import type { RemoteAction } from './api/generated/RemoteAction';
 import { runBench } from './bench';
 import { FilesPage } from './files/FilesPage';
-import { LibraryPage, type MediaSection, type Selection } from './library/LibraryPage';
+import { GamesPage } from './games/GamesPage';
+import { LibraryPage, type Selection } from './library/LibraryPage';
 import { createSourceStatus } from './library/sourceStatus';
 import { MovieDetailPage } from './movies/MovieDetailPage';
 import { MoviesPage } from './movies/MoviesPage';
@@ -17,8 +19,8 @@ import type { Direction } from './nav/nav';
 import { activate, back, nav, onFocus, toast, toastText, trap } from './ui';
 
 const THEMES = ['atrium', 'ember'];
-type Section = MediaSection | 'home' | 'files' | 'stream' | 'search' | 'settings';
-const SECTIONS: Section[] = ['home', 'movies', 'shows', 'anime', 'files', 'stream', 'search', 'settings'];
+type Section = SourceKind | 'home' | 'files' | 'stream' | 'search' | 'settings';
+const SECTIONS: Section[] = ['home', 'movies', 'shows', 'anime', 'games', 'files', 'stream', 'search', 'settings'];
 const VIEW_STATE = 'rpimc.view';
 const KEY_DIRS: Partial<Record<string, Direction>> = {
   ArrowUp: 'up',
@@ -42,7 +44,7 @@ export function App() {
   const benchmark = params.has('bench') || params.has('fake');
   const developer = params.has('dev') || params.has('hud') || benchmark;
   const sourceStatus = createSourceStatus(!benchmark);
-  const [setupKind, setSetupKind] = createSignal<MediaSection>();
+  const [setupKind, setSetupKind] = createSignal<SourceKind>();
   const [focus, setFocus] = createSignal<HTMLElement>();
   let saved: { section?: Section; selection?: Selection; theme?: string; accent?: string } = {};
   if (!benchmark) {
@@ -84,13 +86,13 @@ export function App() {
     setSection(s);
   }
 
-  function openSources(kind: MediaSection) {
+  function openSources(kind: SourceKind) {
     sourceReturn = section();
     setSetupKind(kind);
     setSection('settings');
   }
 
-  function openLibrary(kind: MediaSection) {
+  function openLibrary(kind: SourceKind) {
     show(kind);
     queueMicrotask(() => nav.focus(document.querySelector<HTMLElement>('[data-focus-default]')));
   }
@@ -287,6 +289,7 @@ export function App() {
           <RailItem icon="▶" label="Movies" active={section() === 'movies'} onActivate={() => show('movies')} />
           <RailItem icon="▤" label="Shows" active={section() === 'shows'} onActivate={() => show('shows')} />
           <RailItem icon="✦" label="Anime" active={section() === 'anime'} onActivate={() => show('anime')} />
+          <RailItem icon="✚" label="Games" active={section() === 'games'} onActivate={() => show('games')} />
           <RailItem icon={<span class="folder-glyph" />} label="Files" active={section() === 'files'} onActivate={() => show('files')} />
           <Show when={streetlight()}>
             <RailItem icon={<span class="screen-glyph" />} label="Stream" active={section() === 'stream'} onActivate={() => show('stream')} />
@@ -312,6 +315,9 @@ export function App() {
         </Show>
         <Show when={(section() === 'home' || section() === 'search') && section()} keyed>
           {(mode) => <LibraryPage sourceStatus={sourceStatus} onSetup={openSources} mode={mode as 'home' | 'search'} hidden={selection() !== null} onOpen={setSelection} ref={(focus) => (focusShelf = focus)} />}
+        </Show>
+        <Show when={section() === 'games'}>
+          <GamesPage sourceStatus={sourceStatus} onSetup={() => openSources('games')} host={host()} onPlay={(id) => void play(() => api.playGame(id))} />
         </Show>
         <Show when={section() === 'files'}>
           <FilesPage onPlay={(request) => void play(request)} />

@@ -322,6 +322,47 @@ const MIGRATIONS: &[&str] = &[
         last_played INTEGER
     );
     "#,
+    // 20: games. The source table is rebuilt because its CHECK listed the
+    // kinds; SourceKind is what limits them now.
+    r#"
+    CREATE TABLE source_new (
+        id              INTEGER PRIMARY KEY,
+        path            TEXT NOT NULL UNIQUE,
+        kind            TEXT NOT NULL,
+        name            TEXT NOT NULL,
+        origin          TEXT NOT NULL DEFAULT 'config' CHECK (origin IN ('config', 'zeroconf')),
+        enabled         INTEGER NOT NULL DEFAULT 1,
+        name_rules      INTEGER NOT NULL DEFAULT 0,
+        managed         INTEGER NOT NULL DEFAULT 0,
+        health          TEXT NOT NULL DEFAULT 'checking',
+        sidecar_stamp   TEXT,
+        stable_id_stamp TEXT,
+        network_mount   TEXT
+    );
+    INSERT INTO source_new (id, path, kind, name, origin, enabled, name_rules, managed, health,
+                            sidecar_stamp, stable_id_stamp, network_mount)
+        SELECT id, path, kind, name, origin, enabled, name_rules, managed, health,
+               sidecar_stamp, stable_id_stamp, network_mount FROM source;
+    DROP TABLE source;
+    ALTER TABLE source_new RENAME TO source;
+    CREATE TABLE game (
+        id          INTEGER PRIMARY KEY,
+        source_id   INTEGER NOT NULL REFERENCES source(id) ON DELETE CASCADE,
+        path        TEXT NOT NULL UNIQUE,
+        size        INTEGER NOT NULL,
+        mtime       INTEGER NOT NULL,
+        missing     INTEGER NOT NULL DEFAULT 0,
+        -- A console's key in games.rs, or 'other'.
+        console     TEXT NOT NULL,
+        title       TEXT NOT NULL,
+        sort_title  TEXT NOT NULL,
+        detail      TEXT,
+        added_at    INTEGER NOT NULL,
+        play_count  INTEGER NOT NULL DEFAULT 0,
+        last_played INTEGER
+    );
+    CREATE INDEX game_source ON game(source_id);
+    "#,
 ];
 
 pub(crate) struct Db(Mutex<Connection>);
@@ -345,7 +386,9 @@ impl Db {
     }
 
     fn init(mut conn: Connection) -> Result<Self> {
-        conn.pragma_update(None, "foreign_keys", true)?;
+        // Off while migrating: dropping a table to rebuild it would otherwise
+        // delete every row that refers to it.
+        conn.pragma_update(None, "foreign_keys", false)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         let done: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(done as usize) {
@@ -355,6 +398,7 @@ impl Db {
             tx.pragma_update(None, "user_version", i as i64 + 1)?;
             tx.commit()?;
         }
+        conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self(Mutex::new(conn)))
     }
 
@@ -362,5 +406,42 @@ impl Db {
         // A panic while holding the lock leaves SQLite consistent (statements
         // are atomic), so a poisoned mutex is still safe to use.
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adding_games_keeps_the_library() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..19] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 19).unwrap();
+        conn.execute_batch(
+            "INSERT INTO source (id, path, kind, name, managed, network_mount)
+                 VALUES (7, '/films', 'movies', 'Films', 1, '/films');
+             INSERT INTO movie (id, group_key, title, sort_title, added_at) VALUES (3, 'k', 'T', 't', 0);
+             INSERT INTO file (source_id, path, size, mtime, movie_id) VALUES (7, '/films/a.mkv', 1, 1, 3);",
+        )
+        .unwrap();
+        let db = Db::init(conn).unwrap();
+        let conn = db.lock();
+        let row: (i64, String, i64) = conn
+            .query_row(
+                "SELECT s.managed, s.network_mount, f.movie_id FROM file f JOIN source s ON s.id = f.source_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (1, "/films".into(), 3));
+        // Deleting a source still takes its files along.
+        conn.execute("DELETE FROM source", []).unwrap();
+        let files: i64 = conn
+            .query_row("SELECT COUNT(*) FROM file", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(files, 0);
     }
 }

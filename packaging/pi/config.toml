@@ -18,8 +18,8 @@ output_mode = "3840x2160@60"
 scale = 2
 
 [shares]
-# Find NFS/SMB servers by zeroconf and mount their movies, tv and anime
-# shares read-only under /media/rpimc (the helper is set up by install.sh).
+# Find NFS/SMB servers by zeroconf and mount their movies, tv, anime
+# and games shares read-only under /media/rpimc (the helper is set up by install.sh).
 discover = true
 # xs_binary = "/usr/local/bin/xs"
 # An xs target is passed to the user-owned `xs mount --serve-only` process.
@@ -29,7 +29,7 @@ discover = true
 # kind = "movies"
 
 [library]
-# Each folder is one kind: "movies", "shows" or "anime".
+# Each folder is one kind: "movies", "shows", "anime" or "games".
 # [[library.sources]]
 # name = "Films"
 # path = "/mnt/media/Movies"
@@ -38,6 +38,14 @@ discover = true
 # Inside a series folder, series.json ({"tmdb_id": 1399}, {"anilist_id": 21},
 # {"numbering": "absolute"}), a Kodi tvshow.nfo, or a {tmdb-1399} /
 # [anilistid-21] tag in the folder name pins its match.
+
+# Games (kind = "games") start in retroZ, which install.sh puts in /opt/retroz.
+# Put each console's games in a folder named after it: snes, gba, psx, arcade.
+# BIOS files go in ~/.local/share/retroZ/retroZ/system.
+# [games]
+# command = "/opt/retroz/AppRun"
+# args = ["--game-mode", "--renderer", "vulkan"]
+# env = { }
 
 [scrape]
 # language = "en-US"

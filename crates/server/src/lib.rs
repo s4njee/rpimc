@@ -6,6 +6,7 @@
 
 mod events;
 mod files;
+mod games;
 mod library;
 mod settings;
 mod streetlight;
@@ -33,6 +34,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use ts_rs::TS;
 
 pub use events::Event;
+pub use games::GamesConfig;
 pub use settings::{RestartRequest, Settings};
 pub use streetlight::StreetlightConfig;
 
@@ -83,6 +85,7 @@ pub struct AppState {
     network: Option<Arc<Network>>,
     pub recent_errors: RecentErrors,
     settings: Option<Settings>,
+    games: GamesConfig,
     streetlight: StreetlightConfig,
 }
 
@@ -133,6 +136,8 @@ pub struct Services {
     pub network: Option<Arc<Network>>,
     pub recent_errors: RecentErrors,
     pub settings: Option<Settings>,
+    /// How games are started.
+    pub games: GamesConfig,
     pub streetlight: StreetlightConfig,
 }
 
@@ -151,6 +156,7 @@ impl AppState {
             network,
             recent_errors,
             settings,
+            games,
             streetlight,
         } = services;
         let player_status = events::forward_player(&player, events.clone());
@@ -172,6 +178,7 @@ impl AppState {
             network,
             recent_errors,
             settings,
+            games,
             streetlight,
         })
     }
@@ -194,6 +201,7 @@ pub fn router(state: Arc<AppState>, web_dir: &Path) -> Router {
         .route("/api/diagnostics/errors", get(recent_errors))
         .merge(library::routes())
         .merge(files::routes())
+        .merge(games::routes())
         .merge(settings::routes())
         .merge(streetlight::routes())
         .fallback_service(ui)

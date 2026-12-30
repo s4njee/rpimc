@@ -6,6 +6,7 @@ use rpimc_display::{CageConfig, DisplayMode};
 use rpimc_library::SourceConfig;
 use rpimc_player::PlayerConfig;
 use rpimc_scrape::anilist::TitleLanguage;
+use rpimc_server::GamesConfig;
 use rpimc_server::StreetlightConfig;
 use serde::Deserialize;
 
@@ -20,6 +21,7 @@ pub struct Config {
     pub player: PlayerConfig,
     pub scrape: ScrapeConfig,
     pub shares: SharesConfig,
+    pub games: GamesConfig,
     pub streetlight: StreetlightConfig,
 }
 
@@ -270,6 +272,8 @@ mod tests {
             [player.hdr]
             mpv = "/opt/mpv-dev/bin/mpv"
             args = ["--drm-mode={mode}"]
+            [games]
+            env = { MESA_GL_VERSION_OVERRIDE = "3.3" }
             "#,
         )
         .unwrap();

@@ -3,10 +3,12 @@
 # the Pi as the user rpimc runs as; tools/deploy.sh --install copies this
 # folder over and runs it. Idempotent: a second run changes nothing.
 #
-#   packaging/pi/install.sh [--dry-run] [--no-mpv] [--no-service]
+#   packaging/pi/install.sh [--dry-run] [--no-mpv] [--no-games] [--update-games] [--no-service]
 #
 #   --dry-run     print what would change, change nothing
 #   --no-mpv      skip building the HDR player (several minutes)
+#   --no-games    skip installing retroZ, which plays games
+#   --update-games  replace retroZ with its newest build
 #   --no-service  do not install the boot service
 #
 # What it does (plan.md story F0.3, F0.6):
@@ -15,6 +17,7 @@
 #     PipeWire and cage's runtime dir exist with nobody logged in
 #   - CMA raised to 512 MB in config.txt (a 4K compositor runs out at 64)
 #   - the HDR player (mpv + Atrium's overlay-hdr.patch) in /opt/rpimc-mpv
+#   - retroZ, a separate program that plays games, in /opt/retroz
 #   - NFS/SMB clients and the share mount helper, with a sudoers rule for
 #     that one binary (plan.md L1.2)
 #   - /etc/systemd/system/rpimc.service, enabled at boot
@@ -23,13 +26,17 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 dry=0
 mpv=1
+games=1
+update_games=0
 service=1
 for arg in "$@"; do
   case $arg in
     --dry-run) dry=1 ;;
     --no-mpv) mpv=0 ;;
+    --no-games) games=0 ;;
+    --update-games) update_games=1 ;;
     --no-service) service=0 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "install.sh: unknown argument $arg" >&2; exit 2 ;;
   esac
 done
@@ -66,6 +73,29 @@ install_sudoers() {
   return $rc
 }
 
+# install_retroz DIR: downloads retroZ's newest build, checks it against the
+# checksum published beside it and unpacks it to DIR. A failure leaves the
+# installed copy alone. Unpacked, it needs no FUSE.
+install_retroz() {
+  local dir=$1 tmp rc=0
+  local name=retroZ-continuous-$(uname -m).AppImage
+  local url=https://github.com/s4njee/retroZ/releases/download/continuous
+  tmp=$(mktemp -d -p "$HOME")
+  (
+    cd "$tmp" &&
+      curl -fsSL --retry 3 -O "$url/$name" -O "$url/$name.sha256" &&
+      sha256sum -c --quiet "$name.sha256" &&
+      chmod +x "$name" && "./$name" --appimage-extract >/dev/null &&
+      sudo rm -rf "$dir.new" &&
+      sudo cp -r squashfs-root "$dir.new" &&
+      sudo chown -R root:root "$dir.new" &&
+      sudo chmod -R u=rwX,go=rX "$dir.new" &&
+      sudo rm -rf "$dir" && sudo mv "$dir.new" "$dir"
+  ) || rc=$?
+  rm -rf "$tmp"
+  return $rc
+}
+
 user=$(id -un)
 uid=$(id -u)
 home=$HOME
@@ -73,6 +103,9 @@ home=$HOME
 log "packages"
 packages=(ca-certificates cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse
   nfs-common cifs-utils smbclient avahi-utils)
+if [[ $games == 1 ]]; then
+  packages+=(curl libcurl4t64 libssl3t64 libgl1 libopengl0 libvulkan1 mesa-vulkan-drivers)
+fi
 missing=()
 for p in "${packages[@]}"; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")
@@ -113,6 +146,14 @@ if [[ $mpv == 1 ]]; then
     else
       "$here/mpv-build.sh"
     fi
+  fi
+fi
+
+if [[ $games == 1 ]]; then
+  log "retroZ (games)"
+  if [[ ! -x /opt/retroz/AppRun || $update_games == 1 ]]; then
+    change "install retroZ's newest build in /opt/retroz" install_retroz /opt/retroz ||
+      echo "   retroZ was not installed; games need it. Run this again to retry." >&2
   fi
 fi
 
