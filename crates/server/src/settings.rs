@@ -588,4 +588,45 @@ mod tests {
         let public = serde_json::to_string(&view).unwrap();
         assert!(!public.contains("new-test-key"));
     }
+
+    #[test]
+    fn a_pairing_code_locks_after_five_wrong_tries_and_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = dir.path().join("secrets.toml");
+        let settings = Settings::new(
+            dir.path().join("config.toml"),
+            secrets.clone(),
+            "192.168.1.2:8787".parse().unwrap(),
+        );
+        let pair = settings.pair().unwrap();
+        let origin = pair.url.strip_suffix("/phone.html").unwrap().to_owned();
+        let request = |code: &str| PhoneKeys {
+            code: code.into(),
+            keys: Keys {
+                tmdb: Some("new-test-key".into()),
+                omdb: None,
+            },
+        };
+        for _ in 0..5 {
+            assert!(
+                settings
+                    .save_phone_keys(request("wrong"), Some(&origin))
+                    .is_err()
+            );
+        }
+        assert!(
+            settings
+                .save_phone_keys(request(&pair.code), Some(&origin))
+                .is_err()
+        );
+
+        let pair = settings.pair().unwrap();
+        settings.pairing.lock().unwrap().as_mut().unwrap().expires = Instant::now();
+        assert!(
+            settings
+                .save_phone_keys(request(&pair.code), Some(&origin))
+                .is_err()
+        );
+        assert!(!secrets.exists());
+    }
 }

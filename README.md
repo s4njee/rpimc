@@ -22,6 +22,9 @@ before powering up. Leave the Pi booting to the console without auto-login.
 
 Use a trusted LAN. The [sample configuration](packaging/pi/config.toml)
 listens on all interfaces on port 8787 and discovers NFS and SMB shares.
+Other devices reach only the phone page for entering provider keys, with a code
+shown on the TV; keys cross the network unencrypted. `lan_control = true` under
+`[server]` also lets them browse the library and control playback.
 For a local-only setup, set `listen = "127.0.0.1:8787"` under `[server]` and
 `discover = false` under `[shares]` after deployment. This disables phone pairing.
 

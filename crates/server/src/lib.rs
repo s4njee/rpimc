@@ -17,7 +17,8 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use axum::extract::{ConnectInfo, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rpimc_library::Library;
@@ -177,10 +178,12 @@ impl AppState {
 }
 
 /// The API under `/api`, and the built UI (with index.html for unknown
-/// paths, so client-side routes survive a reload).
-pub fn router(state: Arc<AppState>, web_dir: &Path) -> Router {
+/// paths, so client-side routes survive a reload). Other devices get only
+/// what a phone needs to enter provider keys, unless `lan_control` opens the
+/// library and playback to them too. Settings always stay on the device.
+pub fn router(state: Arc<AppState>, web_dir: &Path, lan_control: bool) -> Router {
     let ui = ServeDir::new(web_dir).fallback(ServeFile::new(web_dir.join("index.html")));
-    Router::new()
+    let router = Router::new()
         .route("/api/health", get(health))
         .route("/api/ui/ready", post(ui_ready))
         .route("/api/bench", post(bench))
@@ -190,7 +193,31 @@ pub fn router(state: Arc<AppState>, web_dir: &Path) -> Router {
         .merge(files::routes())
         .merge(settings::routes())
         .fallback_service(ui)
-        .with_state(state)
+        .with_state(state);
+    if lan_control {
+        router
+    } else {
+        router.layer(axum::middleware::from_fn(kiosk_only))
+    }
+}
+
+/// `/api/phone/keys` checks its own pairing code.
+const LAN_PATHS: &[&str] = &["/api/health", "/api/phone/keys", "/phone.html", "/phone.js"];
+
+async fn kiosk_only(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let open = LAN_PATHS.contains(&request.uri().path());
+    if open || library::require_local(peer, request.headers()).is_ok() {
+        return next.run(request).await;
+    }
+    (
+        StatusCode::FORBIDDEN,
+        "rpimc is controlled from its TV. lan_control in config.toml opens it to this network.\n",
+    )
+        .into_response()
 }
 
 async fn recent_errors(

@@ -303,7 +303,11 @@ async fn start(
         settings: Some(settings),
     };
     let state = AppState::new(host, mode, services);
-    let app = rpimc_server::router(state.clone(), &config.server.web_dir);
+    let app = rpimc_server::router(
+        state.clone(),
+        &config.server.web_dir,
+        config.server.lan_control,
+    );
     info!(listen = %listener.local_addr()?, web = %config.server.web_dir.display(), "serving");
     tokio::spawn(serve(listener, app.clone()));
     if separate_lan {

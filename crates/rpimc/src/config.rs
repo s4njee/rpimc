@@ -191,6 +191,9 @@ pub struct ServerConfig {
     pub listen: SocketAddr,
     /// The built UI (`web/dist`).
     pub web_dir: PathBuf,
+    /// Lets other devices on the network browse the library and control
+    /// playback. Off, they reach only the phone page for provider keys.
+    pub lan_control: bool,
 }
 
 impl Default for ServerConfig {
@@ -198,6 +201,7 @@ impl Default for ServerConfig {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], 8787)),
             web_dir: PathBuf::from("web/dist"),
+            lan_control: false,
         }
     }
 }
