@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{info, warn};
 
 use crate::ChildGroup;
-use crate::cage::CageConfig;
+use crate::cage::{CageConfig, FALLBACK};
 use crate::drm_master::{card_for_connector, wait_display_free};
 use crate::output::{OutputMode, parse_modes};
 
@@ -94,6 +94,7 @@ impl Supervisor {
         let Some(config) = &self.cage else {
             return Ok(());
         };
+        let menus = mode.is_none();
         let (mode, scale) = match mode {
             Some(mode) => (mode.to_string(), (mode.height / 1080).max(1)),
             None => (config.output_mode.clone(), config.scale),
@@ -101,9 +102,13 @@ impl Supervisor {
         let scale = scale.to_string();
         let output = config.connector.as_str();
         let args = ["--output", output, "--mode", &mode, "--scale", &scale];
-        randr(config, socket, &args)
-            .await
-            .with_context(|| format!("setting {output} to {mode}"))?;
+        let mut set = randr(config, socket, &args).await;
+        if menus && set.is_err() {
+            let (mode, scale) = FALLBACK;
+            let args = ["--output", output, "--mode", mode, "--scale", scale];
+            set = randr(config, socket, &args).await;
+        }
+        set.with_context(|| format!("setting {output} to {mode}"))?;
         Ok(())
     }
 

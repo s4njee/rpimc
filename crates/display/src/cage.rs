@@ -1,5 +1,9 @@
 use serde::Deserialize;
 
+/// The menus' mode and scale when the TV refuses the configured one. Without
+/// it cage keeps the TV's preferred mode at scale 1: tiny menus, often at 30 Hz.
+pub(crate) const FALLBACK: (&str, &str) = ("1920x1080@60", "1");
+
 /// How cage and the Chromium kiosk inside it are launched.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -53,12 +57,17 @@ impl CageConfig {
         chromium.extend(self.extra_chromium_flags.iter().cloned());
         chromium.push(url.into());
 
-        let script = format!(
-            "{} --output {} --mode {} --scale {}; exec {}",
+        let randr = format!(
+            "{} --output {}",
             shell_quote(&self.wlr_randr),
             shell_quote(&self.connector),
+        );
+        let script = format!(
+            "{randr} --mode {} --scale {} || {randr} --mode {} --scale {}; exec {}",
             shell_quote(&self.output_mode),
             self.scale,
+            FALLBACK.0,
+            FALLBACK.1,
             chromium
                 .iter()
                 .map(|a| shell_quote(a))
@@ -100,10 +109,38 @@ mod tests {
         assert_eq!(argv[..6], ["cage", "-d", "-s", "--", "sh", "-c"]);
         let script = &argv[6];
         assert!(script.starts_with(
-            "wlr-randr --output HDMI-A-1 --mode 3840x2160@60 --scale 2; exec chromium --kiosk"
+            "wlr-randr --output HDMI-A-1 --mode 3840x2160@60 --scale 2 \
+             || wlr-randr --output HDMI-A-1 --mode 1920x1080@60 --scale 1; exec chromium --kiosk"
         ));
         // The query string carries '&': it must reach Chromium quoted.
         assert!(script.ends_with("'http://127.0.0.1:8787/?bench&x=1'"));
+    }
+
+    #[test]
+    fn a_refused_mode_falls_back_to_1080p60() {
+        let dir = std::env::temp_dir().join(format!("rpimc-randr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Stands in for a TV without 4K60; prints the mode it accepts.
+        let randr = dir.join("randr.sh");
+        std::fs::write(&randr, "case $* in *3840*) exit 1;; esac; echo \"$@\"").unwrap();
+        let config = CageConfig {
+            chromium: "true".into(),
+            ..Default::default()
+        };
+        let script = config
+            .argv("x")
+            .pop()
+            .unwrap()
+            .replace("wlr-randr", &format!("sh {}", randr.display()));
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "--output HDMI-A-1 --mode 1920x1080@60 --scale 1"
+        );
     }
 
     #[test]
