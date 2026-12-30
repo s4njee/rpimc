@@ -1,12 +1,13 @@
 //! Finding servers and their shares with the system's tools.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use tokio::process::Command;
 use tracing::{debug, warn};
 
-use crate::{Protocol, Share, check};
+use crate::{Protocol, Share, address, check};
 
 /// A resolved DNS-SD advert.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,8 +112,32 @@ pub async fn discover() -> Vec<Share> {
 
     let mut shares = Vec::new();
     for (host, adverts) in hosts {
+        let mut candidates = address::addresses(&host).await;
+        candidates.extend(
+            adverts
+                .iter()
+                .filter_map(|a| a.address.parse::<Ipv4Addr>().ok())
+                .filter(|a| a.is_private()),
+        );
+        candidates.sort();
+        candidates.dedup();
+        let address = address::reachable(&candidates, &[2049, 111, 445]).await;
+        if address.is_none() {
+            debug!(%host, ?candidates, "no address answers");
+        }
+        let server = address.map_or_else(|| host.clone(), |a| a.to_string());
+        let share = |protocol, remote: &str| Share {
+            address,
+            ..Share::new(&host, protocol, remote)
+        };
         let mut exports: Vec<String> = adverts.iter().filter_map(|a| a.path.clone()).collect();
-        if let Some(out) = run("/usr/sbin/showmount", &["-e", "--no-headers", &host], wait).await {
+        if let Some(out) = run(
+            "/usr/sbin/showmount",
+            &["-e", "--no-headers", &server],
+            wait,
+        )
+        .await
+        {
             exports.extend(parse_showmount(&out));
         }
         exports.sort();
@@ -121,16 +146,16 @@ pub async fn discover() -> Vec<Share> {
             exports
                 .iter()
                 .filter(|p| check::nfs_path(p).is_ok())
-                .map(|p| Share::new(&host, Protocol::Nfs, p)),
+                .map(|p| share(Protocol::Nfs, p)),
         );
         if adverts.iter().any(|a| a.service == Protocol::Smb) {
-            let target = format!("//{host}");
+            let target = format!("//{server}");
             if let Some(out) = run("smbclient", &["-L", &target, "-N", "-g"], wait).await {
                 shares.extend(
                     parse_smb_shares(&out)
                         .iter()
                         .filter(|s| check::smb_share(s).is_ok())
-                        .map(|s| Share::new(&host, Protocol::Smb, s)),
+                        .map(|s| share(Protocol::Smb, s)),
                 );
             }
         }
