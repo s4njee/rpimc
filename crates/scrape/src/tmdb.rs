@@ -70,6 +70,8 @@ pub struct TvDetails {
     pub next_air_date: Option<String>,
     /// (season number, episode count) for every season TMDB lists.
     pub seasons: Vec<(u32, u32)>,
+    pub season_dates: Vec<(u32, String)>,
+    pub cast: Vec<CastMember>,
     pub poster: Option<String>,
     pub backdrop: Option<String>,
     pub logo: Option<String>,
@@ -109,6 +111,16 @@ const CAST: usize = 15;
 
 impl Tmdb {
     pub fn new(http: Arc<dyn Http>, key: &str, language: &str, region: &str) -> Self {
+        Self::with_rate(http, key, language, region, 20)
+    }
+
+    pub fn with_rate(
+        http: Arc<dyn Http>,
+        key: &str,
+        language: &str,
+        region: &str,
+        requests_per_second: u32,
+    ) -> Self {
         let key = key.trim();
         // v4 tokens are JWTs; v3 keys are 32 hex digits.
         let credential = if key.starts_with("eyJ") {
@@ -122,8 +134,12 @@ impl Tmdb {
             language: language.to_owned(),
             region: region.to_owned(),
             // TMDB allows about 50 requests a second; stay well under it.
-            limit: RateLimit::per_second(20),
+            limit: RateLimit::per_second(requests_per_second.clamp(1, 20)),
         }
+    }
+
+    pub async fn is_paused(&self) -> bool {
+        self.limit.is_paused().await
     }
 
     pub fn image_url(path: &str, size: &str) -> String {
@@ -232,7 +248,7 @@ impl Tmdb {
             ("language", self.language.clone()),
             (
                 "append_to_response",
-                "external_ids,images,content_ratings".to_owned(),
+                "external_ids,images,content_ratings,credits".to_owned(),
             ),
             ("include_image_language", format!("{lang},null,en")),
         ];
@@ -249,6 +265,23 @@ impl Tmdb {
             )
             .await?;
         Ok(parse_season(&json))
+    }
+
+    pub async fn episode_group(
+        &self,
+        id: &str,
+        show: u64,
+    ) -> Result<Vec<Vec<TvEpisode>>, ProviderError> {
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(ProviderError::Bad("invalid TMDB episode group ID".into()));
+        }
+        let json = self
+            .get(
+                &format!("/tv/episode_group/{id}"),
+                &[("language", self.language.clone())],
+            )
+            .await?;
+        parse_episode_group(&json, show)
     }
 
     /// The TMDB film for an IMDb id (from an NFO that names only that).
@@ -415,6 +448,18 @@ pub fn parse_tv(json: &Value, lang: &str, region: &str) -> TvDetails {
                     .collect()
             })
             .unwrap_or_default(),
+        season_dates: json["seasons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|season| {
+                Some((
+                    season["season_number"].as_u64()? as u32,
+                    season["air_date"].as_str()?.to_owned(),
+                ))
+            })
+            .collect(),
+        cast: parse_cast(json),
         poster: pick_image(images, "posters", &[ui, None, Some("en")])
             .or_else(|| json["poster_path"].as_str().map(str::to_owned)),
         backdrop: pick_image(images, "backdrops", &[None, ui, Some("en")])
@@ -423,28 +468,75 @@ pub fn parse_tv(json: &Value, lang: &str, region: &str) -> TvDetails {
     }
 }
 
+fn parse_episode_group(json: &Value, show: u64) -> Result<Vec<Vec<TvEpisode>>, ProviderError> {
+    let mut groups: Vec<_> = json["groups"].as_array().into_iter().flatten().collect();
+    groups.sort_by_key(|g| g["order"].as_u64().unwrap_or(u64::MAX));
+    let mut seasons = Vec::new();
+    let mut season = 1;
+    for group in groups {
+        let mut episodes: Vec<_> = group["episodes"].as_array().into_iter().flatten().collect();
+        if episodes.is_empty() {
+            continue;
+        }
+        if episodes
+            .iter()
+            .any(|e| e["show_id"].as_u64().is_some_and(|id| id != show))
+        {
+            return Err(ProviderError::Bad(
+                "TMDB episode group is for another show".into(),
+            ));
+        }
+        episodes.sort_by_key(|e| e["order"].as_u64().unwrap_or(u64::MAX));
+        let number = if episodes
+            .iter()
+            .all(|e| e["season_number"].as_u64() == Some(0))
+        {
+            0
+        } else {
+            let number = season;
+            season += 1;
+            number
+        };
+        seasons.push(
+            (1..)
+                .zip(episodes)
+                .map(|(episode, e)| parse_episode(e, number, episode))
+                .collect(),
+        );
+    }
+    Ok(seasons)
+}
+
 pub fn parse_season(json: &Value) -> Vec<TvEpisode> {
     json["episodes"]
         .as_array()
         .map(|eps| {
             eps.iter()
                 .filter_map(|e| {
-                    Some(TvEpisode {
-                        season: e["season_number"].as_u64()? as u32,
-                        episode: e["episode_number"].as_u64()? as u32,
-                        name: str_of(&e["name"]),
-                        overview: str_of(&e["overview"]),
-                        air_date: e["air_date"]
-                            .as_str()
-                            .filter(|d| !d.is_empty())
-                            .map(str::to_owned),
-                        still: e["still_path"].as_str().map(str::to_owned),
-                        runtime_min: e["runtime"].as_u64().filter(|&r| r > 0).map(|r| r as u32),
-                    })
+                    Some(parse_episode(
+                        e,
+                        e["season_number"].as_u64()? as u32,
+                        e["episode_number"].as_u64()? as u32,
+                    ))
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn parse_episode(e: &Value, season: u32, episode: u32) -> TvEpisode {
+    TvEpisode {
+        season,
+        episode,
+        name: str_of(&e["name"]),
+        overview: str_of(&e["overview"]),
+        air_date: e["air_date"]
+            .as_str()
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned),
+        still: e["still_path"].as_str().map(str::to_owned),
+        runtime_min: e["runtime"].as_u64().filter(|&r| r > 0).map(|r| r as u32),
+    }
 }
 
 pub fn parse_movie(json: &Value, lang: &str, region: &str) -> MovieDetails {
@@ -496,18 +588,7 @@ pub fn parse_movie(json: &Value, lang: &str, region: &str) -> MovieDetails {
             .filter(|_| json["vote_count"].as_u64().unwrap_or(0) > 0),
         vote_count: json["vote_count"].as_u64().unwrap_or(0) as u32,
         certification: certification(json, region),
-        cast: json["credits"]["cast"]
-            .as_array()
-            .map(|cast| {
-                cast.iter()
-                    .take(CAST)
-                    .map(|c| CastMember {
-                        name: str_of(&c["name"]),
-                        character: str_of(&c["character"]),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        cast: parse_cast(json),
         directors: crew_named(&["Director"]),
         writers: crew_named(&["Screenplay", "Writer", "Story", "Novel"]),
         poster: pick_image(images, "posters", &[ui, None, Some("en")])
@@ -519,10 +600,54 @@ pub fn parse_movie(json: &Value, lang: &str, region: &str) -> MovieDetails {
     }
 }
 
+fn parse_cast(json: &Value) -> Vec<CastMember> {
+    json["credits"]["cast"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(CAST)
+        .filter_map(|c| {
+            let name = c["name"].as_str()?.trim();
+            (!name.is_empty()).then(|| CastMember {
+                name: name.to_owned(),
+                character: str_of(&c["character"]),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn alternate_episode_order_keeps_specials_out_of_regular_seasons() {
+        let group = json!({"groups": [
+            {"order": 2, "episodes": [{"show_id": 42, "season_number": 1, "order": 0, "name": "Third"}]},
+            {"order": 0, "episodes": [{"show_id": 42, "season_number": 0, "order": 0, "name": "Special"}]},
+            {"order": 1, "episodes": [
+                {"show_id": 42, "season_number": 2, "order": 1, "name": "Second"},
+                {"show_id": 42, "season_number": 2, "order": 0, "name": "First"}
+            ]}
+        ]});
+        let seasons = parse_episode_group(&group, 42).unwrap();
+        let order: Vec<_> = seasons
+            .iter()
+            .flatten()
+            .map(|e| (e.season, e.episode, e.name.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (0, 1, "Special"),
+                (1, 1, "First"),
+                (1, 2, "Second"),
+                (2, 1, "Third")
+            ]
+        );
+        assert!(parse_episode_group(&group, 43).is_err());
+    }
 
     fn heat() -> Value {
         json!({

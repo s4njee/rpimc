@@ -8,10 +8,11 @@
 //! remote `Vfs` costs one walk, not a stat per candidate file.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use walkdir::WalkDir;
 
 /// One file below a walked root.
@@ -29,6 +30,17 @@ pub trait Vfs: Send + Sync {
     /// marks the library missing. `progress` gets the running count of
     /// entries visited.
     fn walk(&self, root: &Path, progress: &mut dyn FnMut(u32)) -> Result<Vec<VfsEntry>>;
+
+    fn walk_while(
+        &self,
+        root: &Path,
+        progress: &mut dyn FnMut(u32),
+        _strict: bool,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Vec<VfsEntry>> {
+        ensure!(active(), "scan cancelled");
+        self.walk(root, progress)
+    }
 
     /// Size and mtime of one file.
     fn stat(&self, path: &Path) -> Result<VfsEntry>;
@@ -50,10 +62,40 @@ fn mtime(meta: &std::fs::Metadata) -> i64 {
 
 impl Vfs for LocalFs {
     fn walk(&self, root: &Path, progress: &mut dyn FnMut(u32)) -> Result<Vec<VfsEntry>> {
+        self.walk_while(root, progress, false, &|| true)
+    }
+
+    fn walk_while(
+        &self,
+        root: &Path,
+        progress: &mut dyn FnMut(u32),
+        strict: bool,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Vec<VfsEntry>> {
+        ensure!(active(), "scan cancelled");
         std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
         let mut out = Vec::new();
         let mut visited = 0u32;
-        for entry in WalkDir::new(root).follow_links(true).into_iter().flatten() {
+        let mut walk = WalkDir::new(root).follow_links(true).into_iter();
+        loop {
+            ensure!(active(), "scan cancelled");
+            let Some(entry) = walk.next() else { break };
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error)
+                    if error.loop_ancestor().is_some()
+                        || (error.depth() != 0
+                            && (!strict || error.path().is_some_and(|p| p.is_symlink()))
+                            && error
+                                .io_error()
+                                .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound)) =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("walking {}", root.display()));
+                }
+            };
             visited += 1;
             if visited.is_multiple_of(250) {
                 progress(visited);
@@ -61,7 +103,21 @@ impl Vfs for LocalFs {
             if !entry.file_type().is_file() {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(error)
+                    if !strict
+                        && error
+                            .io_error()
+                            .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("reading {}", entry.path().display()));
+                }
+            };
             out.push(VfsEntry {
                 path: entry.path().to_path_buf(),
                 size: meta.len(),
@@ -94,6 +150,14 @@ pub(crate) struct Listing {
     by_dir: HashMap<PathBuf, Vec<usize>>,
 }
 
+pub(crate) fn stable_id_stamp(ids: &HashMap<String, String>) -> String {
+    let mut entries: Vec<_> = ids.iter().collect();
+    entries.sort_unstable();
+    let mut hash = DefaultHasher::new();
+    entries.hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
 impl Listing {
     pub fn new(files: Vec<VfsEntry>) -> Self {
         let all = files.iter().map(|f| f.path.clone()).collect();
@@ -117,5 +181,69 @@ impl Listing {
             .into_iter()
             .flatten()
             .map(|&i| self.files[i].path.as_path())
+    }
+
+    pub fn sidecar_stamp(&self) -> String {
+        let mut sidecars: Vec<_> = self
+            .files
+            .iter()
+            .filter(|file| {
+                file.path.extension().is_some_and(|ext| ext == "nfo")
+                    || file
+                        .path
+                        .file_name()
+                        .is_some_and(|name| name == "series.json")
+            })
+            .collect();
+        sidecars.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        let mut hash = DefaultHasher::new();
+        for file in sidecars {
+            (&file.path, file.size, file.mtime).hash(&mut hash);
+        }
+        format!("{:016x}", hash.finish())
+    }
+
+    pub fn stable_series_ids(
+        &self,
+        vfs: &dyn Vfs,
+        root: &Path,
+        strict: bool,
+        active: &dyn Fn() -> bool,
+    ) -> Result<HashMap<String, String>> {
+        let mut ids = HashMap::new();
+        for file in &self.files {
+            let Ok(relative) = file.path.strip_prefix(root) else {
+                continue;
+            };
+            if relative
+                .file_name()
+                .is_none_or(|name| name != "series.json")
+                || relative.components().count() != 2
+            {
+                continue;
+            }
+            let Some(folder) = relative.parent().and_then(Path::to_str) else {
+                continue;
+            };
+            ensure!(active(), "scan cancelled");
+            let bytes = match vfs.read(&file.path) {
+                Ok(bytes) => bytes,
+                Err(error) if strict => return Err(error),
+                Err(_) => continue,
+            };
+            let Ok(json) = serde_json::from_slice::<serde_json::Value>(
+                bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+            ) else {
+                continue;
+            };
+            if let Some(id) = json["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty() && id.len() <= 256)
+            {
+                ids.insert(folder.to_owned(), id.to_owned());
+            }
+        }
+        Ok(ids)
     }
 }

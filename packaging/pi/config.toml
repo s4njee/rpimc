@@ -9,6 +9,7 @@ web_dir = "@HOME@/rpimc/web"
 mode = "cage"
 
 [display.cage]
+# Use the same HDMI output here, in player.hdr.connector and in --drm-connector.
 connector = "HDMI-A-1"
 # The menus' mode. Films switch the TV to their own size and frame rate. A
 # Pi 5 also manages 4K menus: "3840x2160@60" with scale = 2.
@@ -19,6 +20,12 @@ scale = 1
 # Find NFS/SMB servers by zeroconf and mount their movies, tv and anime
 # shares read-only under /media/rpimc (the helper is set up by install.sh).
 discover = true
+# xs_binary = "/usr/local/bin/xs"
+# An xs target is passed to the user-owned `xs mount --serve-only` process.
+# [[shares.xsync]]
+# name = "Remote films"
+# target = "user@server:/media/films"
+# kind = "movies"
 
 [library]
 # Each folder is one kind: "movies", "shows" or "anime".
@@ -37,11 +44,15 @@ discover = true
 # Anime titles: "english", "romaji" or "native" (each falls back to the
 # others). Changing it re-titles every anime.
 # anime_titles = "english"
+# tmdb_requests_per_second = 20
+# anilist_interval_ms = 2500
+# omdb_daily_requests = 1000
 
 # HDR goes through the handoff to Atrium's patched mpv, built into
 # /opt/rpimc-mpv by packaging/pi/install.sh. rpimc raises the connector's
 # max bpc to 12 itself once cage has let go of the display.
 [player.hdr]
+connector = "HDMI-A-1"
 mpv = "/opt/rpimc-mpv/bin/mpv"
 args = ["--vo=gpu", "--gpu-context=drm", "--hwdec=drm", "--gpu-hwdec-interop=drmprime-overlay",
         "--drm-drmprime-video-plane=primary", "--drm-draw-plane=overlay",

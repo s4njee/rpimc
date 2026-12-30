@@ -7,13 +7,17 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rand = "0.9"
 rpimc-library.workspace = true
 rpimc-player.workspace = true
 rpimc-scrape.workspace = true
 rpimc-shares.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile = "3.27.0"
 tokio.workspace = true
+toml_edit = "0.24"
 tower-http.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ${1:-} == --check ]]; then
+  if (($# != 1)); then
+    echo 'usage: tools/record-fixtures --check' >&2
+    exit 2
+  fi
+  export RPIMC_REQUIRE_TMDB_FIXTURES=1
+  exec cargo test --locked -p rpimc-scrape --test corpus -- --nocapture
+fi
+exec cargo run --locked -p rpimc -- record-fixtures "$@"

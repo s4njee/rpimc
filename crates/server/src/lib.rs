@@ -7,12 +7,17 @@
 mod events;
 mod files;
 mod library;
+mod settings;
 
+use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Instant;
 
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
+use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rpimc_library::Library;
@@ -27,6 +32,30 @@ use tower_http::services::{ServeDir, ServeFile};
 use ts_rs::TS;
 
 pub use events::Event;
+pub use settings::{RestartRequest, Settings};
+
+#[derive(Clone, Default)]
+pub struct RecentErrors(Arc<Mutex<VecDeque<String>>>);
+
+impl RecentErrors {
+    pub fn push(&self, error: String) {
+        let mut errors = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if errors.front() == Some(&error) {
+            return;
+        }
+        errors.push_front(error);
+        errors.truncate(30);
+    }
+
+    fn list(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+}
 
 /// Shared state behind every route.
 pub struct AppState {
@@ -50,6 +79,8 @@ pub struct AppState {
     http: Arc<dyn Http>,
     scrape_wake: Arc<Notify>,
     network: Option<Arc<Network>>,
+    pub recent_errors: RecentErrors,
+    settings: Option<Settings>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -97,6 +128,8 @@ pub struct Services {
     pub scrape_wake: Arc<Notify>,
     /// Shares to browse; None with discovery turned off.
     pub network: Option<Arc<Network>>,
+    pub recent_errors: RecentErrors,
+    pub settings: Option<Settings>,
 }
 
 impl AppState {
@@ -112,6 +145,8 @@ impl AppState {
             http,
             scrape_wake,
             network,
+            recent_errors,
+            settings,
         } = services;
         let player_status = events::forward_player(&player, events.clone());
         Arc::new(Self {
@@ -130,6 +165,8 @@ impl AppState {
             http,
             scrape_wake,
             network,
+            recent_errors,
+            settings,
         })
     }
 
@@ -148,10 +185,21 @@ pub fn router(state: Arc<AppState>, web_dir: &Path) -> Router {
         .route("/api/ui/ready", post(ui_ready))
         .route("/api/bench", post(bench))
         .route("/api/events", get(events::stream))
+        .route("/api/diagnostics/errors", get(recent_errors))
         .merge(library::routes())
         .merge(files::routes())
+        .merge(settings::routes())
         .fallback_service(ui)
         .with_state(state)
+}
+
+async fn recent_errors(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<String>>, library::ApiError> {
+    library::require_local(peer, &headers)?;
+    Ok(Json(state.recent_errors.list()))
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<Health> {
@@ -165,13 +213,17 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Health> {
 
 async fn ui_ready(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(report): Json<ReadyReport>,
-) -> Json<UiReady> {
+) -> Result<Json<UiReady>, library::ApiError> {
+    // A browser on another device must not cancel the kiosk startup timer.
+    library::require_local(peer, &headers)?;
     state.ui_ready.send_modify(|r| {
         r.count += 1;
         r.load_ms = report.load_ms;
     });
-    Json(state.ui_ready.borrow().clone())
+    Ok(Json(state.ui_ready.borrow().clone()))
 }
 
 /// A UI benchmark result (web/src/bench.ts), logged as one JSON line under

@@ -16,7 +16,7 @@ const OVERSCAN = 5;
  * plays from here, whether or not a library holds it. Rows are windowed, so
  * a folder of thousands costs what a short one does.
  */
-export function FilesPage() {
+export function FilesPage(props: { onPlay: (request: () => Promise<unknown>) => void }) {
   const [shares, setShares] = createSignal<ShareList | null>(null);
   const [place, setPlace] = createSignal<Place | null>(null);
   const [folder, setFolder] = createSignal<Folder | null>(null);
@@ -105,11 +105,7 @@ export function FilesPage() {
     if (!entry) return;
     const path = childPath(here.path, entry.name);
     if (entry.kind === 'folder') return open({ share: here.share, path });
-    try {
-      await api.playFile(here.share.id, path, resumeAt(entry) === null);
-    } catch (e) {
-      toast(`Can't play: ${(e as Error).message}`, 6000);
-    }
+    props.onPlay(() => api.playFile(here.share.id, path, resumeAt(entry) === null));
   }
 
   function toggleWatched(i: number) {
@@ -241,6 +237,7 @@ export function FilesPage() {
             ref={list}
             style={{ height: `${rows().length * ROW_STEP}px`, transform: `translate3d(0, ${-offset()}px, 0)` }}
             on:activate={(e: Event) => void activate(indexOf(e))}
+            onClick={(e) => { const i = indexOf(e); if (!Number.isNaN(i)) { focusRow(i); void activate(i); } }}
             on:togglewatched={(e: Event) => toggleWatched(indexOf(e))}
           >
             <For each={visible()}>

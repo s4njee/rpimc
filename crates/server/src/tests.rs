@@ -73,7 +73,7 @@ fn app(name: &str) -> TestApp {
     for source in &sources {
         library.scan(source, |_| {}).unwrap();
     }
-    let display = Supervisor::spawn(DisplayMode::None, CageConfig::default(), String::new());
+    let (display, pending) = Supervisor::prepare(DisplayMode::None, CageConfig::default());
     let player = Player::new(PlayerConfig::default(), display, false, library.clone());
     let services = Services {
         library,
@@ -94,8 +94,11 @@ fn app(name: &str) -> TestApp {
                 Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/movies"),
             ],
         ))),
+        recent_errors: Default::default(),
+        settings: None,
     };
     let state = AppState::new("test-host".into(), "none".into(), services);
+    pending.start(String::new(), state.ui_ready());
     let router = router(state.clone(), &dir.join("web"));
     TestApp { state, router, dir }
 }
@@ -149,11 +152,21 @@ async fn unknown_paths_get_the_app_shell() {
 async fn ready_reports_wake_waiters() {
     let app = app("ready");
     let mut rx = app.state.ui_ready();
-    app.router
-        .clone()
-        .oneshot(post_json("/api/ui/ready", r#"{"load_ms":450}"#))
-        .await
-        .unwrap();
+    for (peer, expected) in [
+        ("192.0.2.1:9000", StatusCode::FORBIDDEN),
+        ("127.0.0.1:9000", StatusCode::OK),
+    ] {
+        let mut request = post_json("/api/ui/ready", r#"{"load_ms":450}"#);
+        request
+            .headers_mut()
+            .insert("host", "127.0.0.1:8787".parse().unwrap());
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        assert_eq!(rx.has_changed().unwrap(), expected == StatusCode::OK);
+    }
     assert!(rx.has_changed().unwrap());
     assert_eq!(rx.borrow_and_update().load_ms, Some(450));
 }

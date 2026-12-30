@@ -32,7 +32,9 @@ export function FixMatchDialog(props: {
     try {
       const y = Number(year());
       setResults(await props.search(query(), y > 1800 ? y : undefined));
-      queueMicrotask(() => nav.focus(dialog.querySelector<HTMLElement>('.candidate') ?? undefined));
+      queueMicrotask(() => {
+        if (dialog.isConnected) nav.focus(dialog.querySelector<HTMLElement>('.candidate'));
+      });
     } catch (e) {
       setError((e as Error).message);
     }

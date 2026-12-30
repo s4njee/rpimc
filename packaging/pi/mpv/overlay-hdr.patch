@@ -1,3 +1,15 @@
+diff --git a/video/out/drm_common.c b/video/out/drm_common.c
+--- a/video/out/drm_common.c
++++ b/video/out/drm_common.c
+@@ -86,7 +86,7 @@ const struct m_sub_options drm_conf = {
+         {"drm-connector", OPT_STRING(connector_spec),
+             .help = drm_connector_opt_help},
+         {"drm-mode", OPT_STRING_VALIDATE(mode_spec, drm_validate_mode_opt),
+-            .help = drm_mode_opt_help},
++            .flags = UPDATE_VO, .help = drm_mode_opt_help},
+         {"drm-draw-plane", OPT_CHOICE(draw_plane,
+             {"primary", DRM_OPTS_PRIMARY_PLANE},
+             {"overlay", DRM_OPTS_OVERLAY_PLANE}),
 diff --git a/video/out/gpu/video.c b/video/out/gpu/video.c
 index 5796ef1..19525c5 100644
 --- a/video/out/gpu/video.c

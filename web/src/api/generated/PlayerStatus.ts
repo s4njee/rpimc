@@ -9,6 +9,6 @@ export type PlayerStatus = { state: PlayerState,
  */
 item: Item | null, title: string | null, route: Route | null, position_s: number, duration_s: number | null, 
 /**
- * Why the last playback failed to start, if it did.
+ * Why playback failed to start or ended unexpectedly.
  */
 error: string | null, };

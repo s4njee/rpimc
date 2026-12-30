@@ -4,14 +4,15 @@
 //! named the other way; and, with a TMDB key, episode titles, plots and
 //! stills placed through the chain.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rpimc_library::episodes::{clean_title, season_folder, season_in_name};
 use rpimc_library::{AnimeMapRow, ArtKind, EpisodeMetadata, Item, Library};
 use rpimc_scrape::ProviderError;
 use rpimc_scrape::anilist::Media;
 use rpimc_scrape::anime_map::{
-    self, ChainEntry, FRIBB_URL, Layout, MapEntry, Part, Placed, dates_agree, place_cumulative,
+    self, ChainEntry, FRIBB_URL, Layout, MapEntry, Part, Placed, dated_start, dates_agree,
+    place_cumulative,
 };
 use rpimc_scrape::http::Request;
 use rpimc_scrape::score::normalize;
@@ -80,6 +81,8 @@ fn in_folder_named(path: &str, names: &[String]) -> bool {
 struct StoredChain {
     entries: Vec<ChainEntry>,
     names: Vec<String>,
+    #[serde(default)]
+    seasons: BTreeMap<u32, ChainEntry>,
 }
 
 fn chain_entry(m: &Media) -> ChainEntry {
@@ -160,32 +163,87 @@ impl Scraper {
             return Ok(());
         };
         let lib = &self.library;
-        let episodes = blocking(lib, move |l| l.series_episodes(series_id))
-            .await
-            .map_err(local_err)?;
+        let (episodes, overrides) = blocking(lib, move |l| {
+            let episodes = l.series_episodes(series_id)?;
+            let seasons: HashMap<_, _> = episodes
+                .iter()
+                .filter_map(|&(id, season, _)| Some((id, season?)))
+                .collect();
+            let folders: HashSet<_> = l.series_folders(series_id)?.into_iter().collect();
+            let mut seen = HashSet::new();
+            let mut overrides = BTreeMap::new();
+            for (episode, file) in l.series_files(series_id)? {
+                if let Some(&season) = seasons.get(&episode)
+                    && let Some(folder) = file.parent()
+                    && !folders.contains(folder)
+                    && seen.insert(folder.to_path_buf())
+                    && let Ok(bytes) = l.vfs().read(&folder.join("series.json"))
+                    && let Ok(text) = std::str::from_utf8(&bytes)
+                    && let Some(override_id) = rpimc_scrape::local_series::parse_series_json(text)
+                        .and_then(|o| o.anilist_id)
+                {
+                    overrides.entry(season).or_insert(override_id);
+                }
+            }
+            Ok((episodes, overrides))
+        })
+        .await
+        .map_err(local_err)?;
         let last_absolute = episodes
             .iter()
             .filter(|e| e.1.is_none())
             .filter_map(|e| e.2)
             .max()
             .unwrap_or(0);
+        let numbered: BTreeSet<_> = episodes
+            .iter()
+            .filter_map(|e| e.1.filter(|&s| s > 0))
+            .collect();
+        let seasons_needed = if numbered.len() > 1 {
+            numbered.last().copied().unwrap_or(1) as usize
+        } else {
+            1
+        };
 
         let mut chain = vec![chain_entry(media)];
         let mut covered = media.episodes;
         let mut current = media.clone();
-        while let Some(n) = covered.filter(|n| *n < last_absolute)
-            && chain.len() < MAX_CHAIN
-            && let Some(&next) = current.sequels.first()
+        while chain.len() < MAX_CHAIN
+            && (chain.len() < seasons_needed || covered.is_some_and(|n| n < last_absolute))
+            && let Some(&next) = current
+                .sequels
+                .iter()
+                .find(|&&id| !chain.iter().any(|entry| entry.anilist_id == id))
         {
             current = anilist.media(next).await?;
             chain.push(chain_entry(&current));
-            covered = current.episodes.map(|c| n + c);
+            covered = current
+                .episodes
+                .zip(covered)
+                .and_then(|(c, n)| n.checked_add(c));
+        }
+        let mut seasons: BTreeMap<_, _> = if numbered.len() > 1 {
+            numbered
+                .into_iter()
+                .filter_map(|season| Some((season, chain.get((season - 1) as usize)?.clone())))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        for (season, id) in overrides {
+            let entry = if let Some(entry) = chain.iter().find(|entry| entry.anilist_id == id) {
+                entry.clone()
+            } else {
+                chain_entry(&anilist.media(id).await?)
+            };
+            seasons.insert(season, entry);
         }
 
         let names: Vec<String> = media.titles().map(normalize).collect();
         let json = serde_json::to_string(&StoredChain {
             entries: chain.clone(),
             names: names.clone(),
+            seasons,
         })
         .unwrap_or_default();
         let (layout, folded) = blocking(lib, move |l| {
@@ -244,7 +302,7 @@ impl Scraper {
             return Ok(());
         };
         let lib = &self.library;
-        let (layout, episodes, own) = blocking(lib, move |l| {
+        let (layout, episodes, own, numbered) = blocking(lib, move |l| {
             let stored: StoredChain = l
                 .series_chain(series_id)?
                 .and_then(|c| serde_json::from_str(&c).ok())
@@ -262,7 +320,25 @@ impl Scraper {
                     own.insert(id);
                 }
             }
-            Ok((layout_of(l, &stored.entries)?, episodes, own))
+            let layout = layout_of(l, &stored.entries)?;
+            let mut numbered = BTreeMap::new();
+            if let Some(layout) = &layout {
+                for (season, entry) in stored.seasons {
+                    let part = layout
+                        .parts
+                        .iter()
+                        .find(|part| part.anilist_id == entry.anilist_id)
+                        .cloned();
+                    let part = match part {
+                        Some(part) => Some(part),
+                        None => layout_of(l, &[entry])?
+                            .filter(|mapped| mapped.tmdb_tv == layout.tmdb_tv)
+                            .and_then(|mapped| mapped.parts.into_iter().next()),
+                    };
+                    numbered.insert(season, part);
+                }
+            }
+            Ok((layout, episodes, own, numbered))
         })
         .await
         .map_err(local_err)?;
@@ -275,14 +351,27 @@ impl Scraper {
         let placed: Vec<(i64, Placed, Option<&Part>)> = episodes
             .iter()
             .filter_map(|&(id, season, episode)| match (season, episode) {
-                (Some(s), Some(e)) if s > 0 => Some((
-                    id,
-                    Placed {
-                        season: s,
-                        episode: e,
-                    },
-                    None,
-                )),
+                (Some(s), Some(e)) => match numbered.get(&s) {
+                    Some(Some(part)) if e > 0 && part.count.is_none_or(|count| e <= count) => {
+                        Some((
+                            id,
+                            Placed {
+                                season: part.season,
+                                episode: part.offset + e,
+                            },
+                            Some(part),
+                        ))
+                    }
+                    Some(_) => None,
+                    None => Some((
+                        id,
+                        Placed {
+                            season: s,
+                            episode: e,
+                        },
+                        None,
+                    )),
+                },
                 (None, _) if !own.contains(&id) => None,
                 (None, Some(n)) if layout.cumulative => {
                     place_cumulative(&details.seasons, n).map(|p| (id, p, None))
@@ -292,11 +381,24 @@ impl Scraper {
             })
             .collect();
         let listed: BTreeSet<u32> = details.seasons.iter().map(|s| s.0).collect();
-        let wanted: BTreeSet<u32> = placed
+        let mut wanted: BTreeSet<u32> = placed
             .iter()
-            .map(|p| p.1.season)
+            .flat_map(|p| std::iter::once(p.1.season).chain(p.2.map(|part| part.season)))
             .filter(|s| listed.contains(s))
             .collect();
+        for part in placed.iter().filter_map(|p| p.2) {
+            if let Some(start) = part.start_date.as_deref() {
+                wanted.extend(
+                    details
+                        .season_dates
+                        .iter()
+                        .filter(|(season, date)| {
+                            *season > 0 && dates_agree(Some(start), Some(date))
+                        })
+                        .map(|(season, _)| *season),
+                );
+            }
+        }
         let mut by_number: HashMap<Placed, TvEpisode> = HashMap::new();
         for season in wanted {
             match tmdb.season(layout.tmdb_tv, season).await {
@@ -314,18 +416,14 @@ impl Scraper {
             }
         }
 
-        // A part starts where the list says; TMDB's air date for that
-        // episode must agree with AniList's start date.
-        let trusted = |part: &Part| {
-            let first = Placed {
-                season: part.season,
-                episode: part.offset + 1,
-            };
-            let ok = dates_agree(
-                part.start_date.as_deref(),
-                by_number.get(&first).and_then(|e| e.air_date.as_deref()),
+        let align = |part: &Part| {
+            let mapped = dated_start(
+                part,
+                by_number
+                    .iter()
+                    .map(|(&place, episode)| (place, episode.air_date.as_deref())),
             );
-            if !ok {
+            if mapped.is_none() {
                 warn!(
                     series_id,
                     anilist_id = part.anilist_id,
@@ -334,19 +432,39 @@ impl Scraper {
                     "TMDB dates disagree: leaving this part's episodes undescribed"
                 );
             }
-            ok
+            mapped
         };
-        let mut verdicts: HashMap<u64, bool> = HashMap::new();
+        let mut starts: HashMap<u64, Option<Placed>> = HashMap::new();
         let rows: Vec<(i64, EpisodeMetadata)> = placed
             .iter()
-            .filter(|(_, _, part)| {
-                part.is_none_or(|p| *verdicts.entry(p.anilist_id).or_insert_with(|| trusted(p)))
+            .filter_map(|(id, original, part)| {
+                let target = match part {
+                    Some(part) => {
+                        let first =
+                            (*starts.entry(part.anilist_id).or_insert_with(|| align(part)))?;
+                        Placed {
+                            season: first.season,
+                            episode: first
+                                .episode
+                                .checked_add(original.episode.checked_sub(part.offset + 1)?)?,
+                        }
+                    }
+                    None => *original,
+                };
+                by_number.get(&target).map(|e| (*id, episode_metadata(e)))
             })
-            .filter_map(|(id, p, _)| by_number.get(p).map(|e| (*id, episode_metadata(e))))
             .collect();
-        let described = blocking(lib, move |l| l.apply_episode_metadata_by_id(&rows))
-            .await
-            .map_err(local_err)?;
+        let described_ids: HashSet<_> = rows.iter().map(|&(id, _)| id).collect();
+        let unavailable: Vec<_> = episodes
+            .iter()
+            .map(|&(id, _, _)| id)
+            .filter(|id| !described_ids.contains(id))
+            .collect();
+        let described = blocking(lib, move |l| {
+            l.replace_anime_episode_metadata(&rows, &unavailable)
+        })
+        .await
+        .map_err(local_err)?;
 
         // AniList has no usable backdrop; TMDB's fills the series page.
         for (kind, path, size) in [

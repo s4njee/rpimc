@@ -1,9 +1,9 @@
 import type { MovieCard } from '../api/generated/MovieCard';
 
-export type Sort = 'title' | 'year' | 'added';
+export type Sort = 'title' | 'year' | 'added' | 'rating';
 export type Filter = 'all' | 'unwatched' | '4k' | 'hdr' | 'unmatched';
 
-export const SORT_LABELS: Record<Sort, string> = { title: 'A–Z', year: 'Year', added: 'Recently added' };
+export const SORT_LABELS: Record<Sort, string> = { title: 'A–Z', year: 'Year', added: 'Recently added', rating: 'Rating' };
 export const FILTER_LABELS: Record<Filter, string> = {
   all: 'All',
   unwatched: 'Unwatched',
@@ -14,18 +14,17 @@ export const FILTER_LABELS: Record<Filter, string> = {
 
 const is4k = (m: MovieCard) => (m.height ?? 0) >= 2000;
 
-export function view(movies: MovieCard[], filter: Filter, sort: Sort): MovieCard[] {
-  const kept = movies.filter((m) =>
-    filter === 'unwatched'
-      ? !m.watched
-      : filter === '4k'
-        ? is4k(m)
-        : filter === 'hdr'
-          ? m.hdr !== null
-          : filter === 'unmatched'
-            ? m.match_state === 'unmatched'
-            : true,
-  );
+export function view(movies: MovieCard[], filter: Filter, sort: Sort, genre?: string): MovieCard[] {
+  const kept = movies.filter((m) => {
+    if (genre && !m.genres.includes(genre)) return false;
+    switch (filter) {
+      case 'unwatched': return !m.watched;
+      case '4k': return is4k(m);
+      case 'hdr': return m.hdr !== null;
+      case 'unmatched': return m.match_state === 'unmatched';
+      default: return true;
+    }
+  });
   const byTitle = (a: MovieCard, b: MovieCard) => a.sort_title.localeCompare(b.sort_title) || (a.year ?? 0) - (b.year ?? 0);
   switch (sort) {
     case 'title':
@@ -34,7 +33,14 @@ export function view(movies: MovieCard[], filter: Filter, sort: Sort): MovieCard
       return kept.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || byTitle(a, b));
     case 'added':
       return kept.sort((a, b) => b.added_at - a.added_at || byTitle(a, b));
+    case 'rating':
+      return kept.sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1) || byTitle(a, b));
   }
+}
+
+export function titleInitial(title: string): string {
+  const first = title.normalize('NFD').replace(/\p{Mark}/gu, '').trim().charAt(0).toUpperCase();
+  return /^[A-Z]$/.test(first) ? first : '#';
 }
 
 /** Short badges for a card: resolution and dynamic range. */
@@ -78,6 +84,9 @@ export function fakeMovies(count: number): MovieCard[] {
       duration_s: 6000,
       position_s: i % 7 === 0 ? 1800 : 0,
       watched: i % 11 === 0,
+      genres: [],
+      rating: null,
+      last_played: null,
     };
   });
 }

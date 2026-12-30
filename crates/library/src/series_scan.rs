@@ -5,7 +5,7 @@
 //! folder itself: both of those land on "Show". A file at the source root
 //! takes its series from its own name. Incremental like the film scanner.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
 use anyhow::Result;
@@ -103,6 +103,7 @@ pub(crate) fn scan_series(
     kind: SourceKind,
     root: &Path,
     listing: &Listing,
+    stable_ids: &HashMap<String, String>,
     reparse: bool,
 ) -> Result<ScanStats> {
     let files = videos(root, listing);
@@ -152,10 +153,17 @@ pub(crate) fn scan_series(
         let Some(p) = place(f.path.strip_prefix(root).unwrap_or(&f.path), kind) else {
             continue;
         };
-        let key = group_key(&ParsedName {
-            title: p.series.clone(),
-            year: 0,
-        });
+        let key = p
+            .folder
+            .as_ref()
+            .and_then(|folder| stable_ids.get(folder))
+            .map(|id| format!("id:{id}"))
+            .unwrap_or_else(|| {
+                group_key(&ParsedName {
+                    title: p.series.clone(),
+                    year: 0,
+                })
+            });
         let series_id: i64 = match tx
             .query_row(
                 "SELECT id FROM series WHERE source_id = ?1 AND group_key = ?2
@@ -231,6 +239,21 @@ pub(crate) fn scan_series(
             }
         };
 
+        if let Some((_, _, _, Some(previous))) = existing
+            && previous != episode_id
+        {
+            // A newly supplied stable ID can move this file between series.
+            tx.execute(
+                "INSERT INTO episode_playstate (episode_id, position_s, duration_s, watched, play_count, last_played)
+                 SELECT ?2, position_s, duration_s, watched, play_count, last_played FROM episode_playstate WHERE episode_id = ?1
+                 ON CONFLICT(episode_id) DO UPDATE SET watched = MAX(watched, excluded.watched),
+                   position_s = CASE WHEN MAX(watched, excluded.watched) THEN 0 ELSE MAX(position_s, excluded.position_s) END,
+                   last_played = MAX(COALESCE(last_played, 0), COALESCE(excluded.last_played, 0)),
+                   play_count = MAX(play_count, excluded.play_count)",
+                params![previous, episode_id],
+            )?;
+        }
+
         if existing.is_some() && unchanged {
             // Same file, better rules: only where it belongs changes.
             tx.execute(
@@ -251,6 +274,32 @@ pub(crate) fn scan_series(
                 "INSERT INTO file (source_id, path, size, mtime, episode_id) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![source_id, path, f.size, f.mtime, episode_id],
             )?;
+        }
+        let file_id: i64 =
+            tx.query_row("SELECT id FROM file WHERE path = ?1", [&path], |r| r.get(0))?;
+        tx.execute(
+            "DELETE FROM episode_file_link WHERE file_id = ?1",
+            [file_id],
+        )?;
+        if let (Some(first), Some(last)) = (p.episode.episode, p.episode.episode_end)
+            && first < last
+            && last - first < 1000
+        {
+            for number in first + 1..=last {
+                let key = p.season.map_or_else(
+                    || format!("a{number}"),
+                    |season| format!("s{season}e{number}"),
+                );
+                tx.execute(
+                    "INSERT OR IGNORE INTO episode (series_id, season, episode, name_key) VALUES (?1, ?2, ?3, ?4)",
+                    params![series_id, p.season, number, key],
+                )?;
+                tx.execute(
+                    "INSERT INTO episode_file_link (file_id, episode_id)
+                     SELECT ?1, id FROM episode WHERE series_id = ?2 AND name_key = ?3",
+                    params![file_id, series_id, key],
+                )?;
+            }
         }
     }
 
@@ -305,11 +354,12 @@ fn local_series_art(
             .map(|p| p.to_string_lossy().into_owned())
     };
     tx.execute(
-        "UPDATE series SET poster = ?2, fanart = ?3 WHERE id = ?1",
+        "UPDATE series SET poster = ?2, fanart = ?3, local_logo = ?4 WHERE id = ?1",
         params![
             series_id,
             pick(&["poster", "folder", "cover", "show"]),
-            pick(&["fanart", "backdrop", "background"])
+            pick(&["fanart", "backdrop", "background"]),
+            pick(&["logo"])
         ],
     )?;
     Ok(())

@@ -254,7 +254,62 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE episode ADD COLUMN local INTEGER NOT NULL DEFAULT 0;
     INSERT OR IGNORE INTO series_job (series_id, provider) SELECT id, 'local' FROM series;
     "#,
-    // 11: play state of files played from a share's folders that no source
+    // 11: retain AniList titles in all scripts for local library search.
+    r#"
+    ALTER TABLE series ADD COLUMN alternate_titles TEXT NOT NULL DEFAULT '[]';
+    UPDATE series_job SET state = 'pending', attempts = 0, next_attempt = 0
+     WHERE provider = 'anilist' AND series_id IN (SELECT id FROM series WHERE anilist_id IS NOT NULL);
+    "#,
+    // 12: folders added in Settings and each source's last scan status.
+    r#"
+    ALTER TABLE source ADD COLUMN managed INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE source ADD COLUMN health TEXT NOT NULL DEFAULT 'checking';
+    "#,
+    // 13: owner-provided season descriptions and artwork.
+    r#"
+    CREATE TABLE local_season (
+        series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        season INTEGER NOT NULL,
+        title TEXT,
+        overview TEXT,
+        PRIMARY KEY (series_id, season)
+    );
+    ALTER TABLE movie ADD COLUMN local_logo TEXT;
+    ALTER TABLE series ADD COLUMN local_logo TEXT;
+    ALTER TABLE source ADD COLUMN sidecar_stamp TEXT;
+    INSERT OR IGNORE INTO scrape_job (movie_id, provider) SELECT id, 'local' FROM movie;
+    UPDATE series_job SET state = 'pending', attempts = 0, next_attempt = 0 WHERE provider = 'local';
+    "#,
+    // 14: one physical file can supply several episodes in a named range.
+    r#"
+    CREATE TABLE episode_file_link (
+        file_id INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE,
+        episode_id INTEGER NOT NULL REFERENCES episode(id) ON DELETE CASCADE,
+        PRIMARY KEY (file_id, episode_id)
+    );
+    CREATE INDEX episode_file_link_episode ON episode_file_link(episode_id);
+    CREATE VIEW episode_media AS
+        SELECT id, path, missing, height, hdr, duration_s, edition, part, probe, episode_id FROM file WHERE episode_id IS NOT NULL
+        UNION ALL
+        SELECT f.id, f.path, f.missing, f.height, f.hdr, f.duration_s, f.edition, f.part, f.probe, e.episode_id
+        FROM episode_file_link e JOIN file f ON f.id = e.file_id WHERE f.episode_id != e.episode_id;
+    "#,
+    // 15: Kodi episode locks are per field; TMDB can fill the other fields.
+    r#"
+    UPDATE episode SET local = 7 WHERE local = 1;
+    ALTER TABLE series ADD COLUMN cast_json TEXT NOT NULL DEFAULT '[]';
+    "#,
+    // 16: only identity sidecars need to re-place unchanged videos.
+    r#"
+    ALTER TABLE source ADD COLUMN stable_id_stamp TEXT;
+    "#,
+    // 17: distinguish the SDR, HDR10 and HLG base layers of profile 8.
+    r#"
+    UPDATE file SET probe = NULL WHERE hdr = 'dv8';
+    "#,
+    // 18: an unmounted share must never be scanned as a local directory.
+    "ALTER TABLE source ADD COLUMN network_mount TEXT;",
+    // 19: play state of files played from a share's folders that no source
     // holds (the Files screen).
     r#"
     CREATE TABLE loose_file (
@@ -270,6 +325,10 @@ const MIGRATIONS: &[&str] = &[
 ];
 
 pub(crate) struct Db(Mutex<Connection>);
+
+pub(crate) fn schema_version() -> usize {
+    MIGRATIONS.len()
+}
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {

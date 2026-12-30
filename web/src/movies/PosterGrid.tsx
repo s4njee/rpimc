@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js';
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 
 /** What a poster card shows; films and series both map onto it. */
 export interface GridCard {
@@ -30,12 +30,8 @@ interface Metrics {
 }
 
 export interface GridHandle {
-  /** Called by the shell's nav when a card takes focus. */
-  focused(el: HTMLElement): void;
   /** The card element for a movie, if rendered. */
   element(id: number): HTMLElement | null;
-  /** Re-measure after a theme change (column count is a token). */
-  relayout(): void;
 }
 
 export function PosterGrid(props: {
@@ -46,9 +42,8 @@ export function PosterGrid(props: {
   let viewport!: HTMLDivElement;
   let grid!: HTMLDivElement;
   const [metrics, setMetrics] = createSignal<Metrics | null>(null);
-  const [focusIndex, setFocusIndex] = createSignal(0);
-
   const indexOf = createMemo(() => new Map(props.movies.map((m, i) => [m.id, i])));
+  const focusIndex = () => Math.max(0, indexOf().get(props.focusId ?? -1) ?? 0);
 
   function measure() {
     const style = getComputedStyle(grid);
@@ -56,6 +51,7 @@ export function PosterGrid(props: {
     const gap = parseFloat(style.getPropertyValue('--gap')) || 28;
     const rowGap = parseFloat(style.getPropertyValue('--row-gap')) || 40;
     const width = grid.clientWidth;
+    if (!width) return;
     const cardW = (width - gap * (cols - 1)) / cols;
     // Title and meta lines under the poster: measured from a rendered card
     // when there is one, estimated before the first render.
@@ -79,7 +75,7 @@ export function PosterGrid(props: {
     return { start: start * m.cols, end: end * m.cols };
   });
 
-  const rendered = createMemo(() => props.movies.slice(span().start, span().end));
+  const rendered = createMemo(() => props.movies.slice(span().start, span().end).map((card) => card.id));
 
   // Keep the focused row second from the top, as the spike measured.
   const offset = createMemo(() => {
@@ -101,18 +97,6 @@ export function PosterGrid(props: {
     };
   };
 
-  // A new list (filter, sort, refresh) keeps focus on the same film if it is
-  // still there, else on the first card.
-  createEffect(
-    on(
-      () => props.movies,
-      (movies) => {
-        const at = props.focusId === null ? -1 : (indexOf().get(props.focusId) ?? -1);
-        setFocusIndex(Math.max(0, Math.min(at, movies.length - 1)));
-      },
-    ),
-  );
-
   onMount(() => {
     measure();
     // Re-measure once real cards exist (the first pass estimated their height).
@@ -120,14 +104,17 @@ export function PosterGrid(props: {
     // Window size and theme changes (columns are a token) re-measure.
     const onResize = () => requestAnimationFrame(measure);
     addEventListener('resize', onResize);
-    onCleanup(() => removeEventListener('resize', onResize));
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    onCleanup(() => {
+      observer.disconnect();
+      removeEventListener('resize', onResize);
+    });
     props.ref({
-      focused(el) {
-        const i = indexOf().get(Number(el.dataset.id));
-        if (i !== undefined) setFocusIndex(i);
+      element(id) {
+        if (!metrics()) measure();
+        return grid.querySelector<HTMLElement>(`.card[data-id="${id}"]`);
       },
-      element: (id) => grid.querySelector<HTMLElement>(`.card[data-id="${id}"]`),
-      relayout: () => requestAnimationFrame(measure),
     });
   });
 
@@ -143,32 +130,36 @@ export function PosterGrid(props: {
         }}
       >
         <For each={rendered()}>
-          {(movie) => (
-            <div class="card" data-focusable data-id={movie.id} style={position(movie.id)}>
-              <div class="poster">
-                <Show when={movie.posterUrl} fallback={<div class="poster-title">{movie.title}</div>}>
-                  {(url) => <img src={url()} decoding="async" alt="" />}
-                </Show>
-                <Show when={movie.badges.length > 0}>
-                  <div class="badges">
-                    <For each={movie.badges}>{(b) => <span class="badge">{b}</span>}</For>
-                  </div>
-                </Show>
-                <Show when={movie.watched}>
-                  <div class="watched" aria-label="Watched">✓</div>
-                </Show>
-                <Show when={movie.progress}>
-                  {(share) => (
-                    <div class="progress">
-                      <div style={{ width: `${share() * 100}%` }} />
+          {(id) => {
+            const initial = props.movies[indexOf().get(id)!];
+            const movie = () => props.movies[indexOf().get(id) ?? -1] ?? initial;
+            return (
+              <div class="card" data-focusable data-action="View details" data-id={id} style={position(id)}>
+                <div class="poster">
+                  <Show when={movie().posterUrl} fallback={<div class="poster-title">{movie().title}</div>}>
+                    {(url) => <img src={url()} decoding="async" alt="" />}
+                  </Show>
+                  <Show when={movie().badges.length > 0}>
+                    <div class="badges">
+                      <For each={movie().badges}>{(b) => <span class="badge">{b}</span>}</For>
                     </div>
-                  )}
-                </Show>
+                  </Show>
+                  <Show when={movie().watched}>
+                    <div class="watched" aria-label="Watched">✓</div>
+                  </Show>
+                  <Show when={movie().progress}>
+                    {(share) => (
+                      <div class="progress">
+                        <div style={{ width: `${share() * 100}%` }} />
+                      </div>
+                    )}
+                  </Show>
+                </div>
+                <div class="card-title">{movie().title}</div>
+                <div class="card-meta">{movie().meta}</div>
               </div>
-              <div class="card-title">{movie.title}</div>
-              <div class="card-meta">{movie.meta}</div>
-            </div>
-          )}
+            );
+          }}
         </For>
       </div>
     </div>
