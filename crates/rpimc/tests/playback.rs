@@ -13,9 +13,6 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
-/// Players in one process share mpv's socket path, so these tests take turns.
-static ONE_PLAYER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 const FAKE_MPV: &str = r#"#!/usr/bin/env python3
 import json, os, pathlib, signal, socket, subprocess, sys, time
 root = pathlib.Path(__file__).parent
@@ -68,7 +65,6 @@ async fn child_is_gone(root: &Path) {
 
 #[tokio::test]
 async fn playback_failures_release_the_gate_and_keep_the_error_for_a_new_kiosk() {
-    let _turn = ONE_PLAYER.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let films = root.join("films");
@@ -191,7 +187,6 @@ async fn playback_failures_release_the_gate_and_keep_the_error_for_a_new_kiosk()
 
 #[tokio::test]
 async fn a_film_in_parts_resumes_as_one_file_and_the_start_is_used_once() {
-    let _turn = ONE_PLAYER.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let films = root.join("films");
