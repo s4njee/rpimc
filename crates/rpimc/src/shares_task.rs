@@ -63,12 +63,15 @@ impl SharesTask {
         let mut changed = false;
         for (share, kind) in chosen {
             let target = PathBuf::from(share.mount_point());
-            let was_mounted = self.network.is_mounted(&share);
+            let before = self.network.mount_id(&share);
             if let Err(e) = self.network.mount(&share).await {
                 warn!(share = %share.remote, host = %share.host, error = %e, "mount failed");
                 complete = false;
                 continue;
             }
+            // A share mounted again in the same place counts too: a scan of
+            // the old mount has failed and left the source unreachable.
+            let remounted = before.is_none() || before != self.network.mount_id(&share);
             let lib = self.library.clone();
             let name = source_name(&share);
             let kind = source_kind(kind);
@@ -83,7 +86,7 @@ impl SharesTask {
             .await;
             match known {
                 Ok(Ok(known)) => {
-                    if !was_mounted || !known {
+                    if remounted || !known {
                         info!(share = %share.remote, host = %share.host, ?kind, target = %target.display(), "share ready");
                         changed = true;
                     }

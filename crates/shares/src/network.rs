@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,7 @@ pub struct Network {
     sessions: std::sync::Mutex<HashMap<PathBuf, Session>>,
     /// Mount points where xsfs failed, and when.
     xs_failed: Arc<std::sync::Mutex<HashMap<PathBuf, Instant>>>,
+    unmounts: AtomicU64,
     search: Arc<Notify>,
 }
 
@@ -99,6 +100,7 @@ impl Network {
             mounting: Mutex::new(()),
             sessions: std::sync::Mutex::default(),
             xs_failed: Arc::default(),
+            unmounts: AtomicU64::new(0),
             search: Arc::new(Notify::new()),
         }
     }
@@ -251,6 +253,7 @@ impl Network {
             let _ = session.stop.send(());
             let _ = session.task.await;
         }
+        self.unmounts.fetch_add(1, Ordering::Relaxed);
         self.helper(&["unmount", &at.to_string_lossy()]).await
     }
 
@@ -270,6 +273,15 @@ impl Network {
             Ok(Err(e)) => Err(format!("running sudo: {e}")),
             Err(_) => Err("timed out".into()),
         }
+    }
+
+    /// Names the mount a share has now; a new mount in the same place has
+    /// another. None while it isn't mounted. The kernel gives a freed number
+    /// out again, hence the count of unmounts.
+    pub fn mount_id(&self, share: &Share) -> Option<(u64, u64)> {
+        let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let id = mount_id(&info, &self.mount_point(share))?;
+        Some((id, self.unmounts.load(Ordering::Relaxed)))
     }
 
     /// Mounts a share unless it already is, and returns where. When xsfs fails
@@ -518,6 +530,15 @@ async fn moved(share: &Share, target: &Path) -> bool {
             .is_none()
 }
 
+fn mount_id(mountinfo: &str, target: &Path) -> Option<u64> {
+    // The last one listed is on top.
+    mountinfo.lines().rev().find_map(|line| {
+        let mut fields = line.split(' ');
+        let id = fields.next()?.parse().ok()?;
+        (Path::new(fields.nth(3)?) == target).then_some(id)
+    })
+}
+
 /// The `addr=` of the NFS or SMB mount at `target`.
 fn mounted_address(mountinfo: &str, target: &Path) -> Option<Ipv4Addr> {
     mountinfo.lines().rev().find_map(|line| {
@@ -647,6 +668,9 @@ mod tests {
             Some(Ipv4Addr::new(192, 168, 1, 217))
         );
         assert_eq!(at("/"), None);
+        let id = |target| mount_id(info, Path::new(target));
+        assert_eq!(id("/media/rpimc/freya-local/movies"), Some(90));
+        assert_eq!(id("/media/rpimc/freya-local/tv"), None);
         assert_eq!(at("/media/rpimc/freya-local/tv"), None);
     }
 
