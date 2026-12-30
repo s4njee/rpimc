@@ -1,8 +1,8 @@
 # rpimc — Plan v1: Movies, TV Shows and Anime
 
-**Target (2026-12-30).** Raspberry Pi 4, 2 GB. The decisions and budgets below
-were measured on a Pi 5 and still have to be measured again on the Pi 4;
-section 10 lists what changed for it.
+**Target.** Raspberry Pi 5 (`neo.local`, 4 GB, Samsung 4K TV), which the
+decisions and budgets below were measured on. A Pi 4 was tried as the target
+on 2026-12-30 and dropped the same day; rpimc never ran on it.
 
 **Goal of v1.** A 10-foot media center that boots on a Raspberry Pi straight
 into a web interface. It scans movies, TV shows and anime from local folders
@@ -928,18 +928,19 @@ says they are films.
 - Not done: two exports of one server with the same last folder name share a
   mount point, so only the first is shown (logged).
 
-### Raspberry Pi 4 as the target — 2026-12-30
+### Playback by codec and TV mode — 2026-12-30
 
-Written and tested without a Pi; everything here is still to check on the Pi 4
-(`raspberrypi.local`, 2 GB, now the default host of `tools/deploy.sh` and
-`tools/bench.sh`).
+Written for a Pi 4 and kept for the Pi 5, which is the target again. Tested
+without a Pi; everything here is still to check on neo.
 
 - SDR arguments follow the codec. `dmabuf-wayland` takes only
   hardware-decoded frames and `--hwdec=drm` is HEVC only, so H.264 could not
   show. 8-bit H.264 up to 1080p uses the Pi 4's decoder
   (`v4l2m2m-copy`, falling back to software); 10-bit H.264, VP9 and AV1 are
-  software. All three draw with `--vo=gpu`.
-- Menus run at 1080p60, scale 1. An existing config.toml keeps its own values.
+  software. The Pi 5 has no H.264 decoder, so there all H.264 is software.
+  All three draw with `--vo=gpu`.
+- Menus stay at 4K60, scale 2 (section 1); 1080p60 at scale 1 is a setting for
+  1080p TVs and the Pi 4.
 - P3.4: the TV switches to the film's size class and rate (or a multiple)
   before playback and back after, from the modes `wlr-randr` lists. The HDR
   handoff picks its mode the same way: it used the film's own size before,

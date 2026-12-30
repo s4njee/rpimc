@@ -11,10 +11,11 @@ mode = "cage"
 [display.cage]
 # Use the same HDMI output here, in player.hdr.connector and in --drm-connector.
 connector = "HDMI-A-1"
-# The menus' mode. Films switch the TV to their own size and frame rate. A
-# Pi 5 also manages 4K menus: "3840x2160@60" with scale = 2.
-output_mode = "1920x1080@60"
-scale = 1
+# The menus' mode; films switch the TV to their own size and frame rate. At
+# scale 2 the menus are a 1080p layout that cage upscales. For a 1080p TV, or
+# a Pi 4, use "1920x1080@60" with scale = 1.
+output_mode = "3840x2160@60"
+scale = 2
 
 [shares]
 # Find NFS/SMB servers by zeroconf and mount their movies, tv and anime

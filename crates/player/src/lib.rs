@@ -104,8 +104,8 @@ const PI_HEVC_ARGS: &[&str] = &[
     "--fs",
     "--ao=pipewire",
 ];
-/// H.264 the Pi 4's decoder handles. On a Pi 5, which has none, mpv falls
-/// back to software by itself.
+/// H.264 a Pi 4 has a decoder for. The Pi 5 has none and mpv falls back to
+/// software by itself, which its CPU manages up to 1080p60.
 const PI_H264_ARGS: &[&str] = &[
     "--vo=gpu",
     "--gpu-context=wayland",

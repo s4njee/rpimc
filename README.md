@@ -7,7 +7,8 @@ setting up a metadata provider.
 ## Quick start on a Raspberry Pi
 
 Use a dedicated Pi with **Raspberry Pi OS Lite (64-bit), Trixie**, a TV and
-a USB keyboard for setup. Menus run at 1080p; the TV switches to each film's
+a USB keyboard for setup. A Pi 5 is the tested target; a Pi 4 should work
+but has not been tried. Menus run at 4K60; the TV switches to each film's
 own size and frame rate while it plays. The following
 commands run on your **build computer** from the repository root. Commands
 inside `ssh` run on the Pi.
@@ -65,8 +66,8 @@ sudo to install packages, set up seatd and user lingering, enable the boot
 service and install the read-only share mount helper with its sudoers rule.
 It builds a separate HDR player in `/opt/rpimc-mpv`. Allow several minutes.
 
-If the TV is on `HDMI-A-1` (on a Pi 4, the port beside the USB-C power
-socket), keep the defaults. Otherwise
+If the TV is on `HDMI-A-1` (the port beside the USB-C power socket) and
+supports 4K60, keep the defaults. Otherwise
 edit the **installed** file before rebooting.
 
 ```sh
@@ -75,8 +76,8 @@ ssh -t "$PI" 'nano ~/.config/rpimc/config.toml'
 
 - For `HDMI-A-2`, change all three `HDMI-A-1` occurrences. They select the
   cage output, the HDR colour-depth connector and mpv's `--drm-connector`.
-- A Pi 5 can also show the menus in 4K: set `output_mode = "3840x2160@60"` and
-  `scale = 2` in `[display.cage]`.
+- For a 1080p TV, or on a Pi 4, set `output_mode = "1920x1080@60"` and
+  `scale = 1` in `[display.cage]`.
 - A Pi 4 plays 4K60 films at 1080p60 unless `hdmi_enable_4kp60=1` is in
   `/boot/firmware/config.txt`, which makes it run hotter.
 - For an SDR-only TV, add a `[player]` section immediately before `[player.hdr]` with

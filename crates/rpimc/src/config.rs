@@ -260,6 +260,7 @@ mod tests {
             mode = "cage"
             [display.cage]
             output_mode = "1920x1080@60"
+            scale = 1
             [[library.sources]]
             name = "Films"
             path = "/mnt/films"
