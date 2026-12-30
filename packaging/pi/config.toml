@@ -10,10 +10,10 @@ mode = "cage"
 
 [display.cage]
 connector = "HDMI-A-1"
-# 4K output at Wayland scale 2: Chromium renders the 1080p layout and cage
-# upscales it (spike: 56.5 fps vs 43 fps rendering at 4K).
-output_mode = "3840x2160@60"
-scale = 2
+# The menus' mode. Films switch the TV to their own size and frame rate. A
+# Pi 5 also manages 4K menus: "3840x2160@60" with scale = 2.
+output_mode = "1920x1080@60"
+scale = 1
 
 [shares]
 # Find NFS/SMB servers by zeroconf and mount their movies, tv and anime

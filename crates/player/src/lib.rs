@@ -5,6 +5,7 @@
 //! (plan.md 5.1; measured in spike/README.md).
 
 mod ipc;
+mod keys;
 mod route;
 
 use std::path::PathBuf;
@@ -12,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use rpimc_display::Supervisor;
-use rpimc_library::{Item, Library, MovieFile, Probe};
+use rpimc_display::{OutputMode, Supervisor, pick_mode};
+use rpimc_library::probe::VideoStream;
+use rpimc_library::{Item, Library, MovieFile, PlayState, Probe};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -31,8 +33,8 @@ use crate::ipc::Ipc;
 pub struct PlayerConfig {
     pub mpv: String,
     pub ffprobe: String,
-    /// mpv arguments for SDR. Unset: the Pi's in-cage arguments when rpimc
-    /// owns the display, a plain fullscreen window on a desktop.
+    /// mpv arguments for SDR. Unset: chosen by codec when rpimc owns the
+    /// display (see `pi_sdr_args`), a plain fullscreen window on a desktop.
     pub sdr_args: Option<Vec<String>>,
     /// cage's Wayland socket, for SDR players launched by rpimc outside cage.
     pub wayland_display: String,
@@ -44,7 +46,7 @@ pub struct PlayerConfig {
 #[serde(deny_unknown_fields)]
 pub struct HdrConfig {
     pub mpv: String,
-    /// `{mode}` becomes the film's own WxH@rate.
+    /// `{mode}` becomes the TV mode that suits the film, or "preferred".
     pub args: Vec<String>,
     /// The HDMI connector whose "max bpc" is raised before playback.
     #[serde(default = "default_connector")]
@@ -78,12 +80,46 @@ impl Default for PlayerConfig {
     }
 }
 
-const PI_SDR_ARGS: &[&str] = &[
+/// HEVC: decoded frames go to cage without a copy, the only path that keeps
+/// up at 4K. This output takes nothing but hardware-decoded frames.
+const PI_HEVC_ARGS: &[&str] = &[
     "--vo=dmabuf-wayland",
     "--hwdec=drm",
     "--fs",
     "--ao=pipewire",
 ];
+/// H.264 the Pi 4's decoder handles. On a Pi 5, which has none, mpv falls
+/// back to software by itself.
+const PI_H264_ARGS: &[&str] = &[
+    "--vo=gpu",
+    "--gpu-context=wayland",
+    "--profile=fast",
+    "--hwdec=v4l2m2m-copy",
+    "--fs",
+    "--ao=pipewire",
+];
+/// No Pi has hardware for the rest, 10-bit H.264 (much anime) included.
+const PI_SOFTWARE_ARGS: &[&str] = &[
+    "--vo=gpu",
+    "--gpu-context=wayland",
+    "--profile=fast",
+    "--hwdec=no",
+    "--fs",
+    "--ao=pipewire",
+];
+
+fn pi_sdr_args(video: Option<&VideoStream>) -> &'static [&'static str] {
+    match video {
+        Some(v) if v.codec == "hevc" => PI_HEVC_ARGS,
+        // The decoder is asked only for what it can do: handed 10-bit or 4K
+        // it may show garbage instead of failing.
+        Some(v) if v.codec == "h264" && v.bit_depth == 8 && v.width <= 1920 && v.height <= 1088 => {
+            PI_H264_ARGS
+        }
+        _ => PI_SOFTWARE_ARGS,
+    }
+}
+
 const DESKTOP_SDR_ARGS: &[&str] = &["--fs", "--hwdec=auto"];
 
 /// Remote-friendly keys, on top of mpv's defaults.
@@ -152,7 +188,6 @@ pub struct Player {
 
 struct Inner {
     config: PlayerConfig,
-    sdr_args: Vec<String>,
     owns_display: bool,
     display: Supervisor,
     library: Arc<Library>,
@@ -168,22 +203,12 @@ impl Player {
         owns_display: bool,
         library: Arc<Library>,
     ) -> Self {
-        let defaults = if owns_display {
-            PI_SDR_ARGS
-        } else {
-            DESKTOP_SDR_ARGS
-        };
-        let sdr_args = config
-            .sdr_args
-            .clone()
-            .unwrap_or_else(|| defaults.iter().map(|a| a.to_string()).collect());
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         Self {
             inner: Arc::new(Inner {
                 config,
-                sdr_args,
                 owns_display,
                 display,
                 library,
@@ -219,14 +244,21 @@ impl Player {
             }
             *stop = Some(stop_tx);
         }
-        let result = self.start(item, from_start, file_id, stop_rx).await;
-        if let Err(e) = &result {
-            *self.inner.stop.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            let mut status = PlayerStatus::idle();
-            status.error = Some(format!("{e:#}"));
-            let _ = self.inner.status.send(status);
-        }
-        result
+        // In its own task: the request comes from Chromium, and stopping cage
+        // for HDR closes its connection, which drops the request's future.
+        // Dropped half way, cage would never come back.
+        let player = self.clone();
+        tokio::spawn(async move {
+            let result = player.start(item, from_start, file_id, stop_rx).await;
+            if let Err(e) = &result {
+                *player.inner.stop.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let mut status = PlayerStatus::idle();
+                status.error = Some(format!("{e:#}"));
+                let _ = player.inner.status.send(status);
+            }
+            result
+        })
+        .await?
     }
 
     /// Asks mpv to quit; the session saves the resume point as it ends.
@@ -266,7 +298,7 @@ impl Player {
             inner.owns_display && inner.config.hdr.is_some(),
         )?;
 
-        let mut status = PlayerStatus {
+        let status = PlayerStatus {
             state: PlayerState::Starting,
             item: Some(item),
             title: Some(title.clone()),
@@ -274,6 +306,36 @@ impl Player {
             ..PlayerStatus::idle()
         };
         let _ = inner.status.send(status.clone());
+        let launched = self
+            .launch(status, files, probe, from_start, state, stop_rx)
+            .await;
+        if launched.is_err() {
+            // Whatever failed, the menus must come back.
+            self.restore_screen(route).await;
+        }
+        launched.map(|()| route)
+    }
+
+    /// Prepares the screen, starts mpv and follows it in the background. On
+    /// an error the screen is left as it is: the caller restores it.
+    async fn launch(
+        &self,
+        mut status: PlayerStatus,
+        files: Vec<MovieFile>,
+        probe: Option<Probe>,
+        from_start: bool,
+        state: PlayState,
+        stop_rx: mpsc::Receiver<()>,
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let route = status.route.context("no route chosen")?;
+        let item = status.item.context("nothing to play")?;
+        let title = status.title.clone().unwrap_or_default();
+        let video = probe.as_ref().and_then(|p| p.video.as_ref());
+        let mode = match video {
+            Some(v) => self.film_mode(v).await,
+            None => None,
+        };
 
         let input_conf = inner.socket.with_extension("input.conf");
         tokio::fs::write(&input_conf, INPUT_CONF).await?;
@@ -281,8 +343,24 @@ impl Player {
 
         let mut cmd = match route {
             Route::InCompositor => {
+                if let Some(mode) = mode.filter(|m| !m.current) {
+                    match inner
+                        .display
+                        .set_output_mode(&inner.config.wayland_display, mode)
+                        .await
+                    {
+                        Ok(()) => info!(%mode, "TV switched to the film's mode"),
+                        Err(e) => {
+                            warn!(%mode, error = %format!("{e:#}"), "switching the TV's mode failed; the film may judder")
+                        }
+                    }
+                }
                 let mut c = Command::new(&inner.config.mpv);
-                c.args(&inner.sdr_args);
+                match &inner.config.sdr_args {
+                    Some(args) => c.args(args),
+                    None if inner.owns_display => c.args(pi_sdr_args(video)),
+                    None => c.args(DESKTOP_SDR_ARGS),
+                };
                 if inner.owns_display && std::env::var_os("WAYLAND_DISPLAY").is_none() {
                     c.env("WAYLAND_DISPLAY", &inner.config.wayland_display);
                 }
@@ -294,10 +372,9 @@ impl Player {
                     .hdr
                     .as_ref()
                     .context("no [player.hdr] configured")?;
-                let mode = probe
-                    .as_ref()
-                    .and_then(|p| p.video.as_ref())
-                    .map(|v| format!("{}x{}@{:.3}", v.width, v.height, v.fps()));
+                // The TV's own mode when none suits: mpv exits on a mode the
+                // TV lacks.
+                let mode = mode.map_or("preferred".into(), |m| m.to_string());
                 inner.display.release().await?;
                 if hdr.max_bpc > 0 {
                     // Nobody holds the display now, so this needs no root.
@@ -324,11 +401,7 @@ impl Player {
                     }
                 }
                 let mut c = Command::new(&hdr.mpv);
-                c.args(
-                    hdr.args
-                        .iter()
-                        .map(|a| a.replace("{mode}", mode.as_deref().unwrap_or("preferred"))),
-                );
+                c.args(hdr.args.iter().map(|a| a.replace("{mode}", &mode)));
                 c
             }
         };
@@ -348,34 +421,62 @@ impl Player {
             cmd.arg(&f.path);
         }
 
-        let mut child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                if route == Route::Handoff {
-                    let _ = inner.display.restore().await;
-                }
-                return Err(e).context("starting mpv");
-            }
-        };
+        // Dropping the child on an error kills it (kill_on_drop).
+        let mut child = cmd.spawn().context("starting mpv")?;
         let ipc = match Ipc::connect(&inner.socket, &mut child, Duration::from_secs(10)).await {
             Ok(ipc) => ipc,
             Err(e) => {
+                // Gone for certain before cage wants the display back.
                 let _ = child.kill().await;
-                if route == Route::Handoff {
-                    let _ = inner.display.restore().await;
-                }
                 return Err(e);
             }
         };
+        let keys = (route == Route::Handoff).then(keys::listen);
         info!(?item, %title, ?route, "playing");
 
         let player = self.clone();
         tokio::spawn(async move {
-            let ended = session(&player, ipc, &mut child, stop_rx, status).await;
+            let ended = session(&player, ipc, &mut child, stop_rx, keys, status).await;
             let _ = child.wait().await;
             player.finish(item, route, ended).await;
         });
-        Ok(route)
+        Ok(())
+    }
+
+    /// The TV mode for this film, if rpimc owns the display and one suits.
+    async fn film_mode(&self, video: &VideoStream) -> Option<OutputMode> {
+        let inner = &self.inner;
+        if !inner.owns_display {
+            return None;
+        }
+        match inner
+            .display
+            .output_modes(&inner.config.wayland_display)
+            .await
+        {
+            Ok(modes) => pick_mode(&modes, video.width, video.height, video.fps()),
+            Err(e) => {
+                warn!(error = %format!("{e:#}"), "reading the TV's modes failed; the film may judder");
+                None
+            }
+        }
+    }
+
+    /// Gives the screen back to the menus, in their own mode.
+    async fn restore_screen(&self, route: Route) {
+        let inner = &self.inner;
+        let restored = match route {
+            Route::Handoff => inner.display.restore().await,
+            Route::InCompositor => {
+                inner
+                    .display
+                    .restore_output_mode(&inner.config.wayland_display)
+                    .await
+            }
+        };
+        if let Err(e) = restored {
+            warn!(error = %format!("{e:#}"), "restoring the display failed");
+        }
     }
 
     async fn probe(&self, item: Item, file: &MovieFile) -> Option<Probe> {
@@ -412,11 +513,7 @@ impl Player {
         if let Ok(Err(e)) | Err(e) = saved.map_err(anyhow::Error::from) {
             warn!(error = %e, "saving play state failed");
         }
-        if route == Route::Handoff
-            && let Err(e) = self.inner.display.restore().await
-        {
-            warn!(error = %e, "restoring the display failed");
-        }
+        self.restore_screen(route).await;
         *self.inner.stop.lock().unwrap_or_else(|e| e.into_inner()) = None;
         info!(
             ?item,
@@ -453,6 +550,13 @@ struct Ended {
     eof: bool,
 }
 
+async fn next_key(keys: &mut Option<mpsc::Receiver<&'static str>>) -> Option<&'static str> {
+    match keys {
+        Some(keys) => keys.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Follows mpv until it exits: position, pause and end-of-file from
 /// observed properties, a status about once a second, and the resume point
 /// saved every few seconds so a power cut loses little.
@@ -461,6 +565,7 @@ async fn session(
     mut ipc: Ipc,
     child: &mut tokio::process::Child,
     mut stop_rx: mpsc::Receiver<()>,
+    mut keys: Option<mpsc::Receiver<&'static str>>,
     mut status: PlayerStatus,
 ) -> Ended {
     let inner = &player.inner;
@@ -502,6 +607,9 @@ async fn session(
             _ = stop_rx.recv() => {
                 let _ = ipc.command(json!(["quit"])).await;
             }
+            Some(key) = next_key(&mut keys) => {
+                let _ = ipc.command(json!(["keypress", key])).await;
+            }
             _ = child.wait() => break,
         }
         if last_sent.elapsed() >= Duration::from_secs(1) {
@@ -532,6 +640,26 @@ mod tests {
             part,
             probe: None,
         }
+    }
+
+    #[test]
+    fn arguments_follow_the_codec() {
+        let args = |codec: &str, width, height, bit_depth| {
+            let video = VideoStream {
+                codec: codec.into(),
+                width,
+                height,
+                bit_depth,
+                ..Default::default()
+            };
+            pi_sdr_args(Some(&video))
+        };
+        assert_eq!(args("hevc", 3840, 2160, 10), PI_HEVC_ARGS);
+        assert_eq!(args("h264", 1920, 1080, 8), PI_H264_ARGS);
+        assert_eq!(args("h264", 1920, 1080, 10), PI_SOFTWARE_ARGS);
+        assert_eq!(args("h264", 3840, 2160, 8), PI_SOFTWARE_ARGS);
+        assert_eq!(args("av1", 1920, 1080, 10), PI_SOFTWARE_ARGS);
+        assert_eq!(pi_sdr_args(None), PI_SOFTWARE_ARGS);
     }
 
     #[test]

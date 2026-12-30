@@ -221,7 +221,7 @@ mod tests {
             [display]
             mode = "cage"
             [display.cage]
-            output_mode = "3840x2160@60"
+            output_mode = "1920x1080@60"
             [[library.sources]]
             name = "Films"
             path = "/mnt/films"
@@ -233,7 +233,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.display.mode, DisplayMode::Cage);
-        assert_eq!(config.display.cage.scale, 2);
+        assert_eq!(config.display.cage.scale, 1);
         assert_eq!(config.server.listen.port(), 8787);
         assert_eq!(
             config.library.sources[0].kind,

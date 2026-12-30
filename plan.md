@@ -1,6 +1,10 @@
 # rpimc — Plan v1: Movies, TV Shows and Anime
 
-**Goal of v1.** A 10-foot media center that boots on a Raspberry Pi 5 straight
+**Target (2026-12-30).** Raspberry Pi 4, 2 GB. The decisions and budgets below
+were measured on a Pi 5 and still have to be measured again on the Pi 4;
+section 10 lists what changed for it.
+
+**Goal of v1.** A 10-foot media center that boots on a Raspberry Pi straight
 into a web interface. It scans movies, TV shows and anime from local folders
 and network shares, identifies them with content scrapers, and plays them
 with hardware HEVC decode: SDR without leaving the interface, HDR10 at 12-bit
@@ -796,3 +800,27 @@ says they are films.
   to check on neo: the real NFS mount of `/mnt/raid6`, and power-on to menu.
 - Not done: two exports of one server with the same last folder name share a
   mount point, so only the first is shown (logged).
+
+### Raspberry Pi 4 as the target — 2026-12-30
+
+Written and tested without a Pi; everything here is still to check on the Pi 4
+(`raspberrypi.local`, 2 GB, now the default host of `tools/deploy.sh` and
+`tools/bench.sh`).
+
+- SDR arguments follow the codec. `dmabuf-wayland` takes only
+  hardware-decoded frames and `--hwdec=drm` is HEVC only, so H.264 could not
+  show. 8-bit H.264 up to 1080p uses the Pi 4's decoder
+  (`v4l2m2m-copy`, falling back to software); 10-bit H.264, VP9 and AV1 are
+  software. All three draw with `--vo=gpu`.
+- Menus run at 1080p60, scale 1. An existing config.toml keeps its own values.
+- P3.4: the TV switches to the film's size class and rate (or a multiple)
+  before playback and back after, from the modes `wlr-randr` lists. The HDR
+  handoff picks its mode the same way: it used the film's own size before,
+  which no TV has for cropped films (3840x1608).
+- 4K60 needs `hdmi_enable_4kp60=1` on a Pi 4, which install.sh does not set
+  (more heat); without it 4K60 films play at 1080p60.
+- P3.6: during the handoff, keyboards and remotes are read from evdev and
+  pressed in mpv over IPC, with one key map. Not done: HDMI-CEC, gamepads.
+- Fixed: Play from the TV could leave the screen black. Stopping cage for HDR
+  closed Chromium's request, and the server dropped the half-done handoff
+  with it. A failed release and a cage that could not start did the same.

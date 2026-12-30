@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-host=${PI:-neo.local}
+host=${PI:-raspberrypi.local}
 web=1
 install=
 for arg in "$@"; do

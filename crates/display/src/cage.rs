@@ -10,12 +10,13 @@ pub struct CageConfig {
     pub connector: String,
     /// Output mode cage sets with wlr-randr before Chromium starts.
     pub output_mode: String,
-    /// Wayland scale: 2 on a 4K output makes Chromium render a 1080p
-    /// layout that cage upscales (56.5 fps vs 43 fps at native 4K).
+    /// Wayland scale for `output_mode`. The UI is a 1080p layout: 1 for
+    /// 1080p, 2 for 4K (which cage upscales; only a Pi 5 keeps up).
     pub scale: u32,
     /// libseat backend; seatd lets cage start without a logind seat session.
     pub seat_backend: String,
     pub extra_chromium_flags: Vec<String>,
+    pub wlr_randr: String,
 }
 
 impl Default for CageConfig {
@@ -24,10 +25,11 @@ impl Default for CageConfig {
             cage: "cage".into(),
             chromium: "chromium".into(),
             connector: "HDMI-A-1".into(),
-            output_mode: "3840x2160@60".into(),
-            scale: 2,
+            output_mode: "1920x1080@60".into(),
+            scale: 1,
             seat_backend: "seatd".into(),
             extra_chromium_flags: Vec::new(),
+            wlr_randr: "wlr-randr".into(),
         }
     }
 }
@@ -52,7 +54,8 @@ impl CageConfig {
         chromium.push(url.into());
 
         let script = format!(
-            "wlr-randr --output {} --mode {} --scale {}; exec {}",
+            "{} --output {} --mode {} --scale {}; exec {}",
+            shell_quote(&self.wlr_randr),
             shell_quote(&self.connector),
             shell_quote(&self.output_mode),
             self.scale,
@@ -97,7 +100,7 @@ mod tests {
         assert_eq!(argv[..6], ["cage", "-d", "-s", "--", "sh", "-c"]);
         let script = &argv[6];
         assert!(script.starts_with(
-            "wlr-randr --output HDMI-A-1 --mode 3840x2160@60 --scale 2; exec chromium --kiosk"
+            "wlr-randr --output HDMI-A-1 --mode 1920x1080@60 --scale 1; exec chromium --kiosk"
         ));
         // The query string carries '&': it must reach Chromium quoted.
         assert!(script.ends_with("'http://127.0.0.1:8787/?bench&x=1'"));

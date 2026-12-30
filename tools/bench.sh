@@ -12,7 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-host=${PI:-neo.local}
+host=${PI:-raspberrypi.local}
 cards=1500
 seconds=15
 mode=nav

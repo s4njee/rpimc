@@ -15,8 +15,8 @@ impl AsFd for Card {
 impl drm::Device for Card {}
 impl drm::control::Device for Card {}
 
-/// The `/dev/dri/cardN` that drives `connector` (e.g. HDMI-A-1). On the Pi 5
-/// that is card1; card0 is the render-only V3D.
+/// The `/dev/dri/cardN` that drives `connector` (e.g. HDMI-A-1). The
+/// render-only V3D is a card too, and which is card0 varies.
 pub fn card_for_connector(connector: &str) -> Option<PathBuf> {
     card_for_connector_in(Path::new("/sys/class/drm"), connector)
 }
