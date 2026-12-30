@@ -25,7 +25,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const MAX_FRAME: u32 = 1 << 20;
 
 pub struct Target {
-    pub addresses: Vec<SocketAddr>,
+    pub address: SocketAddr,
     pub name: ServerName<'static>,
     pub export: String,
     pub tls: Arc<rustls::ClientConfig>,
@@ -103,15 +103,10 @@ impl Link {
         {
             return Ok(live.clone());
         }
-        let mut problems = Vec::new();
-        for &address in &self.target.addresses {
-            match timeout(CONNECT_TIMEOUT, connect(&self.target, address)).await {
-                Ok(Ok(live)) => return Ok(slot.insert(Arc::new(live)).clone()),
-                Ok(Err(e)) => problems.push(format!("{address}: {e}")),
-                Err(_) => problems.push(format!("{address}: no answer")),
-            }
-        }
-        Err(problems.join("; "))
+        let live = timeout(CONNECT_TIMEOUT, connect(&self.target))
+            .await
+            .map_err(|_| "no answer".to_owned())??;
+        Ok(slot.insert(Arc::new(live)).clone())
     }
 
     /// Sends a request and returns its reply's body. Everything here only
@@ -157,10 +152,10 @@ fn fail(dead: &AtomicBool, waiting: &Waiting) {
     lock(waiting).clear();
 }
 
-async fn connect(target: &Target, address: SocketAddr) -> Result<Live, String> {
-    let tcp = TcpStream::connect(address)
+async fn connect(target: &Target) -> Result<Live, String> {
+    let tcp = TcpStream::connect(target.address)
         .await
-        .map_err(|e| format!("connecting: {e}"))?;
+        .map_err(|e| format!("connecting to {}: {e}", target.address))?;
     let _ = tcp.set_nodelay(true);
     let tls = TlsConnector::from(target.tls.clone())
         .connect(target.name.clone(), tcp)

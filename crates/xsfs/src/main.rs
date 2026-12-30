@@ -33,9 +33,9 @@ struct Args {
     /// The folder holding ca.pem, client.pem and client.key.
     #[arg(long)]
     certificates: PathBuf,
-    /// Where the server listens. Repeat it to have several tried in turn.
-    #[arg(long, required = true)]
-    address: Vec<SocketAddr>,
+    /// Where the server listens.
+    #[arg(long)]
+    address: SocketAddr,
     /// The name its certificate has to carry, such as freya.local.
     #[arg(long)]
     name: String,
@@ -72,7 +72,7 @@ fn tls(dir: &Path) -> Result<rustls::ClientConfig, String> {
 
 async fn run(args: Args) -> Result<(), String> {
     let target = Arc::new(Target {
-        addresses: args.address,
+        address: args.address,
         name: ServerName::try_from(args.name.clone()).map_err(|e| e.to_string())?,
         export: args.export.clone(),
         tls: Arc::new(tls(&args.certificates)?),

@@ -2,6 +2,7 @@
 //! discovery task (which fills it) and the Files screen (which browses it).
 
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -12,7 +13,7 @@ use tokio::sync::{Mutex, Notify, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-use crate::{Protocol, Share, check, distinct, xs};
+use crate::{Protocol, Share, address, check, distinct, xs};
 
 /// How long a mount may take before the server counts as unreachable.
 const MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -37,6 +38,8 @@ struct Found {
 /// The `rpimc-xsfs` process behind a mount.
 struct Session {
     alive: Arc<AtomicBool>,
+    /// Where it was connected at first.
+    server: Option<(Ipv4Addr, u16)>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -240,15 +243,15 @@ impl Network {
         }
     }
 
-    /// Unmounts, removes the mount point and stops the session.
+    /// Stops the session, unmounts and removes the mount point. In this order:
+    /// with its server gone, a session holds up an unmount until it gives up.
     async fn end(&self, at: &Path) -> Result<(), String> {
-        let done = self.helper(&["unmount", &at.to_string_lossy()]).await;
         let session = lock(&self.sessions).remove(at);
         if let Some(session) = session {
             let _ = session.stop.send(());
             let _ = session.task.await;
         }
-        done
+        self.helper(&["unmount", &at.to_string_lossy()]).await
     }
 
     async fn helper(&self, args: &[&str]) -> Result<(), String> {
@@ -287,17 +290,24 @@ impl Network {
             .get(&target)
             .is_some_and(|at| at.elapsed() < XS_REST);
         let over_xs = mounted.get(&target).is_some_and(|kind| kind == xs::FS_TYPE);
-        if works && (share.protocol != Protocol::Xs || over_xs || resting) {
+        let settled = share.protocol != Protocol::Xs || over_xs || resting;
+        let moved = works
+            && if over_xs {
+                self.session_moved(share, &target).await
+            } else {
+                moved(self.other(share).as_ref().unwrap_or(share), &target).await
+            };
+        if works && settled && !moved {
             return Ok(target);
         }
-        if !works && mounted.contains_key(&target) {
+        if moved {
+            info!(host = %share.host, share = %share.remote, address = ?share.address, "the server moved: mounting again");
+        }
+        if (!works || moved) && mounted.contains_key(&target) {
             self.end(&target).await?;
         }
         if share.protocol != Protocol::Xs {
-            let protocol = share.protocol.as_str();
-            self.helper(&["mount", protocol, &share.host, &share.remote])
-                .await?;
-            return Ok(target);
+            return self.mount_kernel(share).await.map(|()| target);
         }
 
         let other = self.other(share);
@@ -324,10 +334,32 @@ impl Network {
             return Err(failed);
         };
         warn!(share = %share.remote, host = %share.host, error = %failed, "xsfs unavailable: using NFS");
-        self.helper(&["mount", other.protocol.as_str(), &other.host, &other.remote])
+        self.mount_kernel(&other)
             .await
             .map_err(|e| format!("{failed}; over NFS: {e}"))?;
         Ok(target)
+    }
+
+    /// Mounts an NFS or SMB share, by the address that answered if known.
+    async fn mount_kernel(&self, share: &Share) -> Result<(), String> {
+        let mount = ["mount", share.protocol.as_str(), &share.host, &share.remote];
+        let Some(address) = share.address.map(|a| a.to_string()) else {
+            return self.helper(&mount).await;
+        };
+        match self.helper(&[&mount[..], &[&address]].concat()).await {
+            // A helper from before addresses; install.sh replaces it.
+            Err(e) if e.contains("usage:") => self.helper(&mount).await,
+            result => result,
+        }
+    }
+
+    /// Whether the session's address stopped answering while another does.
+    async fn session_moved(&self, share: &Share, target: &Path) -> bool {
+        let Some((old, port)) = lock(&self.sessions).get(target).and_then(|s| s.server) else {
+            return false;
+        };
+        share.address.is_some_and(|new| new != old)
+            && address::reachable(&[old], &[port]).await.is_none()
     }
 
     /// The NFS export behind an xsfs one.
@@ -345,7 +377,8 @@ impl Network {
         self.helper(&["prepare", &share.host, &share.name]).await?;
         match tools.mount(share, target).await {
             Ok(child) => {
-                let session = self.watch(child, target.to_owned());
+                let server = share.address.map(|a| (a, share.port));
+                let session = self.watch(child, target.to_owned(), server);
                 lock(&self.sessions).insert(target.to_owned(), session);
                 Ok(())
             }
@@ -359,7 +392,7 @@ impl Network {
 
     /// Notices when a session ends, and asks for a discovery round, which
     /// mounts the share again.
-    fn watch(&self, mut child: Child, target: PathBuf) -> Session {
+    fn watch(&self, mut child: Child, target: PathBuf, server: Option<(Ipv4Addr, u16)>) -> Session {
         let alive = Arc::new(AtomicBool::new(true));
         let (stop, stopped) = oneshot::channel();
         let (flag, failed, search) = (alive.clone(), self.xs_failed.clone(), self.search.clone());
@@ -382,7 +415,12 @@ impl Network {
                 }
             }
         });
-        Session { alive, stop, task }
+        Session {
+            alive,
+            server,
+            stop,
+            task,
+        }
     }
 
     /// `path` inside a mounted share. Only plain relative paths, and only
@@ -465,6 +503,31 @@ fn parse_mounts(mountinfo: &str, root: &Path) -> HashMap<PathBuf, String> {
             at.starts_with(root).then_some((at, kind))
         })
         .collect()
+}
+
+/// Whether the share at `target` was mounted from an address that no longer
+/// answers, while the server answers at another.
+async fn moved(share: &Share, target: &Path) -> bool {
+    let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let Some(old) = mounted_address(&info, target) else {
+        return false;
+    };
+    share.address.is_some_and(|new| new != old)
+        && address::reachable(&[old], &[2049, 111, 445])
+            .await
+            .is_none()
+}
+
+/// The `addr=` of the NFS or SMB mount at `target`.
+fn mounted_address(mountinfo: &str, target: &Path) -> Option<Ipv4Addr> {
+    mountinfo.lines().rev().find_map(|line| {
+        let (mount, filesystem) = line.split_once(" - ")?;
+        (Path::new(mount.split(' ').nth(4)?) == target)
+            .then(|| filesystem.split([' ', ',']))?
+            .find_map(|option| option.strip_prefix("addr="))?
+            .parse()
+            .ok()
+    })
 }
 
 #[cfg(test)]
@@ -570,6 +633,21 @@ mod tests {
         for bad in ["..", "/etc", "a/../..", "link", "missing"] {
             assert!(net.resolve(&share, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn reads_the_address_a_share_is_mounted_from() {
+        let info = "\
+36 25 0:32 / / rw - ext4 /dev/sda1 rw
+90 36 0:50 / /media/rpimc/freya-local/movies ro,nosuid shared:1 - nfs4 freya.local:/mnt/raid6/movies ro,vers=4.2,soft,clientaddr=192.168.1.50,addr=192.168.1.217
+";
+        let at = |target| mounted_address(info, Path::new(target));
+        assert_eq!(
+            at("/media/rpimc/freya-local/movies"),
+            Some(Ipv4Addr::new(192, 168, 1, 217))
+        );
+        assert_eq!(at("/"), None);
+        assert_eq!(at("/media/rpimc/freya-local/tv"), None);
     }
 
     #[test]

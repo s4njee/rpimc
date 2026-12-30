@@ -9,8 +9,8 @@ use tokio::process::{Child, Command};
 
 use crate::Share;
 
-/// Longer than one attempt to connect to each address of a server.
-const START_TIMEOUT: Duration = Duration::from_secs(25);
+/// Longer than one attempt to connect.
+const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a session gets to leave by itself once its stdin closes.
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -29,25 +29,22 @@ impl Tools {
         self.program.is_file() && self.certificates.join("client.key").is_file()
     }
 
-    fn command(&self, share: &Share) -> Command {
+    fn command(&self, share: &Share) -> Result<Command, String> {
+        let address = share.address.ok_or("no address known")?;
         let mut command = Command::new(&self.program);
-        command.arg("--certificates").arg(&self.certificates).args([
-            "--name",
-            &share.host,
-            "--export",
-            &share.remote,
-        ]);
-        for address in &share.addresses {
-            command.arg("--address").arg(address.to_string());
-        }
-        command.kill_on_drop(true);
         command
+            .arg("--certificates")
+            .arg(&self.certificates)
+            .args(["--name", &share.host, "--export", &share.remote])
+            .args(["--address", &format!("{address}:{}", share.port)])
+            .kill_on_drop(true);
+        Ok(command)
     }
 
     /// Whether the server lets us in and has the export; mounts nothing.
     pub async fn check(&self, share: &Share) -> Result<(), String> {
         let out = self
-            .command(share)
+            .command(share)?
             .arg("--check")
             .stdin(Stdio::null())
             .output();
@@ -66,7 +63,7 @@ impl Tools {
     /// as long as the child, which leaves when its stdin closes.
     pub async fn mount(&self, share: &Share, target: &Path) -> Result<Child, String> {
         let mut child = self
-            .command(share)
+            .command(share)?
             .arg(target)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

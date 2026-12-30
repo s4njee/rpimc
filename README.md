@@ -154,8 +154,8 @@ avahi-publish --service "$(hostname)" _xsfs._tcp 7470 version=1 \
   export=anime export=movies export=tv addr=192.168.1.175
 ```
 
-`addr` is the address the server listens on. It is needed only when the
-server's `.local` name leads to another one.
+`addr` is the address the server listens on. It is needed only when that is
+not one of the addresses of the server's `.local` name.
 
 The Pi needs a certificate signed by the server's CA. Put `ca.pem`,
 `client.pem` and `client.key` in `~/.config/rpimc/xsfs` on the Pi, with the key

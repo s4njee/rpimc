@@ -1,7 +1,7 @@
 //! rpimc-mount: mounts and unmounts network shares for rpimc, as root.
 //!
-//!     rpimc-mount mount nfs <host> <export-path>
-//!     rpimc-mount mount smb <host> <share>
+//!     rpimc-mount mount nfs <host> <export-path> [<address>]
+//!     rpimc-mount mount smb <host> <share> [<address>]
 //!     rpimc-mount prepare <host> <name>
 //!     rpimc-mount unmount <mount-point>
 //!
@@ -32,13 +32,15 @@ fn main() -> ExitCode {
         Err("must run as root (through sudo)".into())
     } else {
         match args.as_slice() {
-            ["mount", "nfs", host, path] => mount_nfs(host, path),
-            ["mount", "smb", host, share] => mount_smb(host, share),
+            ["mount", "nfs", host, path] => mount_nfs(host, path, None),
+            ["mount", "nfs", host, path, address] => mount_nfs(host, path, Some(address)),
+            ["mount", "smb", host, share] => mount_smb(host, share, None),
+            ["mount", "smb", host, share, address] => mount_smb(host, share, Some(address)),
             ["mount", "xsync", slug, port] => mount_xsync(slug, port),
             ["prepare", host, name] => prepare(host, name),
             ["unmount", target] => unmount(target),
             _ => Err(
-                "usage: rpimc-mount mount nfs|smb <host> <path|share> | mount xsync <name> <port> | prepare <host> <name> | unmount <mount-point>"
+                "usage: rpimc-mount mount nfs|smb <host> <path|share> [<address>] | mount xsync <name> <port> | prepare <host> <name> | unmount <mount-point>"
                     .into(),
             ),
         }
@@ -152,8 +154,9 @@ fn ensure_mount_directory(target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn mount_nfs(host: &str, path: &str) -> Result<String, String> {
+fn mount_nfs(host: &str, path: &str, address: Option<&str>) -> Result<String, String> {
     let host = check::host(host)?;
+    let server = address.map_or(Ok(host), check::address)?;
     let path = check::nfs_path(path)?;
     let name = path
         .trim_end_matches('/')
@@ -163,17 +166,21 @@ fn mount_nfs(host: &str, path: &str) -> Result<String, String> {
     run_mount(
         "nfs",
         NFS_OPTIONS,
-        &format!("{host}:{path}"),
+        &format!("{server}:{path}"),
         &check::mount_point(host, name),
     )
 }
 
-fn mount_smb(host: &str, share: &str) -> Result<String, String> {
+fn mount_smb(host: &str, share: &str, address: Option<&str>) -> Result<String, String> {
     let host = check::host(host)?;
+    let ip = match address {
+        Some(address) => format!(",ip={}", check::address(address)?),
+        None => String::new(),
+    };
     let share = check::smb_share(share)?;
     // Files belong to the user rpimc runs as (sudo says who that is).
     let options = format!(
-        "ro,guest,uid={},gid={},nosuid,nodev,noexec,iocharset=utf8,soft",
+        "ro,guest,uid={},gid={},nosuid,nodev,noexec,iocharset=utf8,soft{ip}",
         sudo_id("SUDO_UID")?,
         sudo_id("SUDO_GID")?
     );

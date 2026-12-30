@@ -1,13 +1,13 @@
 //! Finding servers and their shares with the system's tools.
 
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use tokio::process::Command;
 use tracing::{debug, warn};
 
-use crate::{Protocol, Share, check};
+use crate::{Protocol, Share, address, check};
 
 const XS_SERVICE: &str = "_xsfs._tcp";
 
@@ -101,43 +101,19 @@ async fn run(program: &str, args: &[&str], timeout: Duration) -> Option<String> 
     }
 }
 
-/// The exports in a host's xsfs adverts. An advert is data from the network, and
-/// its parts end up on a command line, so anything unusual is dropped. The host
-/// has one advert for each of its network addresses, and the server may listen
-/// on any of them; `addr=` says which when it is on none of those.
-fn xs_shares(host: &str, adverts: &[Advert]) -> Vec<Share> {
-    let adverts = || {
-        adverts
-            .iter()
-            .filter(|a| a.service == Protocol::Xs && a.version == "1")
-    };
-    let mut addresses: Vec<SocketAddr> = Vec::new();
-    for (text, port) in adverts()
-        .flat_map(|a| a.given.iter().map(move |g| (g, a.port)))
-        .chain(adverts().map(|a| (&a.address, a.port)))
-    {
-        if let Ok(ip) = text.parse::<Ipv4Addr>()
-            && ip.is_private()
-            && !addresses.contains(&(ip, port).into())
-        {
-            addresses.push((ip, port).into());
-        }
-    }
-    addresses.truncate(4);
-    let mut exports: Vec<&String> = adverts().flat_map(|a| &a.exports).collect();
-    exports.sort();
-    exports.dedup();
-    if addresses.is_empty() {
-        return Vec::new();
-    }
+/// The exports in a host's xsfs adverts, with the server's port. An advert is
+/// data from the network, and its parts end up on a command line, so anything
+/// unusual is dropped.
+fn xs_exports(adverts: &[Advert]) -> Vec<(&str, u16)> {
+    let mut exports: Vec<(&str, u16)> = adverts
+        .iter()
+        .filter(|a| a.service == Protocol::Xs && a.version == "1" && a.port != 0)
+        .flat_map(|a| a.exports.iter().map(|e| (e.as_str(), a.port)))
+        .filter(|(e, _)| check::export(e).is_ok())
+        .collect();
+    exports.sort_unstable();
+    exports.dedup_by_key(|(e, _)| *e);
     exports
-        .into_iter()
-        .filter(|e| check::export(e).is_ok())
-        .map(|e| Share {
-            addresses: addresses.clone(),
-            ..Share::new(host, Protocol::Xs, e)
-        })
-        .collect()
 }
 
 /// Every xsfs export, NFS export and SMB share on every server zeroconf finds. A server
@@ -169,13 +145,47 @@ pub async fn discover() -> Vec<Share> {
 
     let mut shares = Vec::new();
     for (host, adverts) in hosts {
-        shares.extend(xs_shares(&host, &adverts));
+        let mut candidates = address::addresses(&host).await;
+        let announced = adverts.iter().flat_map(|a| &a.given);
+        candidates.extend(
+            announced
+                .chain(adverts.iter().map(|a| &a.address))
+                .filter_map(|a| a.parse::<Ipv4Addr>().ok())
+                .filter(|a| a.is_private()),
+        );
+        candidates.sort();
+        candidates.dedup();
+        for (export, port) in xs_exports(&adverts) {
+            // It may listen on one of the addresses only.
+            if let Some(address) = address::reachable(&candidates, &[port]).await {
+                shares.push(Share {
+                    address: Some(address),
+                    port,
+                    ..Share::new(&host, Protocol::Xs, export)
+                });
+            }
+        }
+        let address = address::reachable(&candidates, &[2049, 111, 445]).await;
+        if address.is_none() {
+            debug!(%host, ?candidates, "no address answers");
+        }
+        let server = address.map_or_else(|| host.clone(), |a| a.to_string());
+        let share = |protocol, remote: &str| Share {
+            address,
+            ..Share::new(&host, protocol, remote)
+        };
         let mut exports: Vec<String> = adverts
             .iter()
             .filter(|a| a.service == Protocol::Nfs)
             .flat_map(|a| a.paths.clone())
             .collect();
-        if let Some(out) = run("/usr/sbin/showmount", &["-e", "--no-headers", &host], wait).await {
+        if let Some(out) = run(
+            "/usr/sbin/showmount",
+            &["-e", "--no-headers", &server],
+            wait,
+        )
+        .await
+        {
             exports.extend(parse_showmount(&out));
         }
         exports.sort();
@@ -184,16 +194,16 @@ pub async fn discover() -> Vec<Share> {
             exports
                 .iter()
                 .filter(|p| check::nfs_path(p).is_ok())
-                .map(|p| Share::new(&host, Protocol::Nfs, p)),
+                .map(|p| share(Protocol::Nfs, p)),
         );
         if adverts.iter().any(|a| a.service == Protocol::Smb) {
-            let target = format!("//{host}");
+            let target = format!("//{server}");
             if let Some(out) = run("smbclient", &["-L", &target, "-N", "-g"], wait).await {
                 shares.extend(
                     parse_smb_shares(&out)
                         .iter()
                         .filter(|s| check::smb_share(s).is_ok())
-                        .map(|s| Share::new(&host, Protocol::Smb, s)),
+                        .map(|s| share(Protocol::Smb, s)),
                 );
             }
         }
@@ -230,12 +240,13 @@ mod tests {
 
     #[test]
     fn xs_adverts() {
-        let shares = xs_shares("freya.local", &parse_avahi(AVAHI));
-        let names: Vec<&str> = shares.iter().map(|s| s.remote.as_str()).collect();
-        assert_eq!(names, ["anime", "tv"]);
-        assert_eq!(shares[0].id(), "freya-local/anime");
-        let addresses: Vec<String> = shares[0].addresses.iter().map(|a| a.to_string()).collect();
-        assert_eq!(addresses, ["192.168.1.175:7470", "192.168.1.217:7470"]);
+        let adverts = parse_avahi(AVAHI);
+        assert_eq!(xs_exports(&adverts), [("anime", 7470), ("tv", 7470)]);
+        assert!(
+            adverts
+                .iter()
+                .any(|a| a.given.contains(&"192.168.1.175".to_owned()))
+        );
     }
 
     #[test]

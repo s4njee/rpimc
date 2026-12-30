@@ -8,6 +8,7 @@
 //! sources; mounting is done by the root helper `rpimc-mount`, which applies
 //! the same checks as this crate (see [`check`]).
 
+pub mod address;
 pub mod check;
 pub mod discover;
 mod network;
@@ -15,7 +16,7 @@ pub mod xs;
 
 pub use network::{Network, Remote};
 
-use std::net::SocketAddr;
+use std::net::Ipv4Addr;
 
 use serde::Serialize;
 use ts_rs::TS;
@@ -71,10 +72,15 @@ pub struct Share {
     /// The name the share goes by: the export's last path component or the
     /// SMB share name.
     pub name: String,
-    /// Where an xsfs server may listen, the likeliest first.
+    /// The server's address that answered, for mounting: its name may lead to
+    /// one that doesn't.
     #[serde(skip)]
     #[ts(skip)]
-    pub addresses: Vec<SocketAddr>,
+    pub address: Option<Ipv4Addr>,
+    /// Where an xsfs server listens; 0 for the others.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub port: u16,
 }
 
 impl Share {
@@ -92,7 +98,8 @@ impl Share {
             protocol,
             remote: remote.to_owned(),
             name: name.to_owned(),
-            addresses: Vec::new(),
+            address: None,
+            port: 0,
         }
     }
 

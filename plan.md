@@ -974,3 +974,13 @@ Second run, same day: 1080p had no pauses over Wi-Fi with the probes held, and
 - Tone-mapped films use `--vo=gpu --profile=fast` and a 1080p mode.
 - A share's scan fails after 110 s without a new entry, not 110 s in all; it
   holds while a film plays; and a share that still answers keeps its health.
+
+### Servers with several addresses — 2026-12-30
+
+freya got a cable whose port had an address neo couldn't reach, and every
+lookup of `freya.local` gave that one. Discovery now asks for all of a host's
+addresses with its own mDNS query, adds the adverts', and uses the first that
+accepts a connection. `rpimc-mount` takes that address as an optional last
+argument, so run `install.sh --no-mpv` once after deploying to replace the
+installed helper. A share mounted from an address that has stopped answering
+is mounted again from the one that does.
