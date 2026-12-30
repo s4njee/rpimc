@@ -138,6 +138,23 @@ The default library and watch history live in `~/.local/share/rpimc/library.db`.
 Keep media outside `~/rpimc/web` and `~/rpimc/packaging/pi`, which deploys mirror
 with deletion.
 
+## Stream from a PC (optional)
+
+[Streetlight](https://github.com/s4njee/streetlight) shows a computer's
+desktop and games on the TV. On a Pi 5, build its viewer after step 3. The
+first build takes a while.
+
+```sh
+ssh -t "$PI" 'rpimc/packaging/pi/streetlight-build.sh'
+ssh -t "$PI" 'sudo systemctl restart rpimc.service'
+```
+
+**Stream** then appears in the menu. The computer runs `streetlight-host`,
+from a version that matches the commit pinned in the script. Open Streetlight,
+pick the computer and approve the PIN there once. Use a gamepad, or a keyboard
+and mouse. To return to rpimc, hold Select + Start on the gamepad for two
+seconds, hold Ctrl+Alt+Shift+Q, or press Back on a CEC remote.
+
 ## TV controls
 
 Use the D-pad, OK and Back on a CEC remote or a supported gamepad. On a

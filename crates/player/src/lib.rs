@@ -4,6 +4,7 @@
 //! drive KMS itself, so the display is released for it and restored after
 //! (plan.md 5.1; measured in spike/README.md).
 
+mod app;
 #[cfg(target_os = "linux")]
 mod evdev_input;
 mod ipc;
@@ -27,6 +28,7 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use ts_rs::TS;
 
+pub use app::App;
 pub use route::Route;
 
 use crate::ipc::Ipc;
@@ -247,6 +249,8 @@ struct Inner {
     navigation: broadcast::Sender<RemoteAction>,
     #[cfg(target_os = "linux")]
     remote: Mutex<Option<mpsc::Sender<&'static str>>>,
+    #[cfg(target_os = "linux")]
+    pads: evdev_input::Pads,
     playback: Mutex<PlaybackGate>,
     socket: PathBuf,
 }
@@ -308,6 +312,8 @@ impl Player {
                 navigation: broadcast::channel(32).0,
                 #[cfg(target_os = "linux")]
                 remote: Mutex::new(None),
+                #[cfg(target_os = "linux")]
+                pads: Default::default(),
                 playback: Mutex::default(),
                 // Unique per player: tests run several in one process.
                 socket: runtime.join(format!(
@@ -378,39 +384,61 @@ impl Player {
         file_id: Option<i64>,
         accent: Option<String>,
     ) -> Result<Route> {
-        let (stop_tx, stop_rx) = mpsc::channel(1);
         let (reply, result) = oneshot::channel();
-        {
-            let mut playback = self
-                .inner
-                .playback
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if playback.restarting || playback.shutting_down {
-                bail!("rpimc is stopping");
-            }
-            if playback.stop.is_some() {
-                bail!("something is already playing");
-            }
-            playback.stop = Some(stop_tx);
-            self.inner.status.send_replace(PlayerStatus {
-                state: PlayerState::Starting,
-                item: Some(item),
-                ..PlayerStatus::idle()
-            });
-            // The request can disappear with Chromium during the handoff.
-            let player = self.clone();
-            let selection = Selection {
-                item,
-                from_start,
-                file_id,
-                accent,
-            };
-            playback.task = Some(tokio::spawn(async move {
-                player.run_playback(selection, stop_rx, reply).await;
-            }));
-        }
+        let status = PlayerStatus {
+            state: PlayerState::Starting,
+            item: Some(item),
+            ..PlayerStatus::idle()
+        };
+        // The request can disappear with Chromium during the handoff.
+        let player = self.clone();
+        let selection = Selection {
+            item,
+            from_start,
+            file_id,
+            accent,
+        };
+        self.begin(status, |stop| async move {
+            player.run_playback(selection, stop, reply).await;
+        })?;
         result.await.context("playback task stopped")?
+    }
+
+    /// Takes the one-at-a-time gate and runs `task` with its stop signal.
+    /// The task ends with [`Player::finish`].
+    fn begin<F: Future<Output = ()> + Send + 'static>(
+        &self,
+        status: PlayerStatus,
+        task: impl FnOnce(mpsc::Receiver<()>) -> F,
+    ) -> Result<()> {
+        let mut playback = self
+            .inner
+            .playback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if playback.restarting || playback.shutting_down {
+            bail!("rpimc is stopping");
+        }
+        if playback.stop.is_some() {
+            bail!("something is already playing");
+        }
+        let (stop_tx, stop_rx) = mpsc::channel(1);
+        playback.stop = Some(stop_tx);
+        self.inner.status.send_replace(status);
+        playback.task = Some(tokio::spawn(task(stop_rx)));
+        Ok(())
+    }
+
+    /// Opens the gate again and publishes how it ended.
+    fn finish(&self, terminal: PlayerStatus) {
+        let mut playback = self
+            .inner
+            .playback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        playback.stop = None;
+        playback.task = None;
+        self.inner.status.send_replace(terminal);
     }
 
     async fn run_playback(
@@ -484,16 +512,7 @@ impl Player {
         ] {
             let _ = tokio::fs::remove_file(path).await;
         }
-        {
-            let mut playback = self
-                .inner
-                .playback
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            playback.stop = None;
-            playback.task = None;
-            self.inner.status.send_replace(terminal);
-        }
+        self.finish(terminal);
         if let Some((reply, error)) = response {
             let _ = reply.send(Err(error));
         }
@@ -1006,7 +1025,7 @@ impl PlaybackShare {
 
 async fn terminate(child: &mut ChildGroup) {
     if !child.kill(PLAYER_EXIT).await {
-        warn!("mpv did not exit after SIGKILL");
+        warn!("the player did not exit after SIGKILL");
     }
 }
 

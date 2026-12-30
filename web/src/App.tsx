@@ -12,12 +12,13 @@ import { clock as playbackTime } from './movies/model';
 import { SeriesDetailPage } from './series/SeriesDetailPage';
 import { SeriesPage } from './series/SeriesPage';
 import { SettingsPage } from './settings/SettingsPage';
+import { StreetlightPage } from './streetlight/StreetlightPage';
 import type { Direction } from './nav/nav';
 import { activate, back, nav, onFocus, toast, toastText, trap } from './ui';
 
 const THEMES = ['atrium', 'ember'];
-type Section = MediaSection | 'home' | 'files' | 'search' | 'settings';
-const SECTIONS: Section[] = ['home', 'movies', 'shows', 'anime', 'files', 'search', 'settings'];
+type Section = MediaSection | 'home' | 'files' | 'stream' | 'search' | 'settings';
+const SECTIONS: Section[] = ['home', 'movies', 'shows', 'anime', 'files', 'stream', 'search', 'settings'];
 const VIEW_STATE = 'rpimc.view';
 const KEY_DIRS: Partial<Record<string, Direction>> = {
   ArrowUp: 'up',
@@ -34,6 +35,7 @@ export function App() {
   const [requestingPlay, setRequestingPlay] = createSignal(false);
   const playbackActive = () => requestingPlay() || player() !== null;
   const playbackStarting = () => !player() || player()?.state === 'starting';
+  const [streetlight, setStreetlight] = createSignal(false);
   const [hud, setHud] = createSignal<string | null>(null);
   const [theme, setTheme] = createSignal(THEMES[0]);
   const [accent, setAccent] = createSignal('');
@@ -239,7 +241,7 @@ export function App() {
       if (event.type === 'player') {
         setPlayer(event.status.state === 'idle' ? null : event.status);
         const error = event.status.error;
-        if (error && error !== lastPlaybackError) toast(`Playback failed: ${error}`, 6000);
+        if (error && error !== lastPlaybackError) toast(event.status.item ? `Playback failed: ${error}` : error, 6000);
         lastPlaybackError = error;
       }
     });
@@ -266,6 +268,11 @@ export function App() {
 
     focusDefault();
     api.health().then((h) => setHost(h.host), () => setHost('offline'));
+    api.streetlight().then((s) => {
+      setStreetlight(s.installed);
+      // The saved section may be this one, from before it was removed.
+      if (!s.installed && section() === 'stream') show('home');
+    }, () => {});
     void api.ready({ load_ms: Math.round(performance.now()) }).catch(() => {});
     if (params.has('hud')) toggleHud();
     if (params.has('bench')) setTimeout(() => void bench(), 2500);
@@ -281,6 +288,9 @@ export function App() {
           <RailItem icon="▤" label="Shows" active={section() === 'shows'} onActivate={() => show('shows')} />
           <RailItem icon="✦" label="Anime" active={section() === 'anime'} onActivate={() => show('anime')} />
           <RailItem icon={<span class="folder-glyph" />} label="Files" active={section() === 'files'} onActivate={() => show('files')} />
+          <Show when={streetlight()}>
+            <RailItem icon={<span class="screen-glyph" />} label="Stream" active={section() === 'stream'} onActivate={() => show('stream')} />
+          </Show>
           <RailItem icon="⌕" label="Search" active={section() === 'search'} onActivate={() => show('search')} />
           <RailItem icon="⚙" label="Settings" active={section() === 'settings'} onActivate={() => show('settings')} />
         </nav>
@@ -305,6 +315,9 @@ export function App() {
         </Show>
         <Show when={section() === 'files'}>
           <FilesPage onPlay={(request) => void play(request)} />
+        </Show>
+        <Show when={section() === 'stream'}>
+          <StreetlightPage onOpen={() => void play(api.openStreetlight)} />
         </Show>
         <Show when={section() === 'settings'}>
           <SettingsPage sourceStatus={sourceStatus} setupKind={setupKind()} onOpenLibrary={openLibrary} hidden={selection() !== null} theme={theme()} onTheme={cycleTheme} accent={accent()} onAccent={setAccent} onOpen={(s) => setSelection({ ...s, fixMatch: true })} ref={(focus) => (focusShelf = focus)} />
@@ -337,9 +350,9 @@ export function App() {
       <Show when={hud()}>{(text) => <div class="hud">{text()}</div>}</Show>
       <Show when={playbackActive()}>
         <div class="now-playing">
-          <div class="eyebrow" role="status">{playbackStarting() ? 'Starting playback…' : player()?.state === 'paused' ? 'Paused' : 'Now playing'}</div>
+          <div class="eyebrow" role="status">{playbackStarting() ? (player() && !player()!.item ? 'Starting…' : 'Starting playback…') : player()?.state === 'paused' ? 'Paused' : player()?.item ? 'Now playing' : 'Running'}</div>
           <Show when={player()?.title}>{(title) => <div class="np-title">{title()}</div>}</Show>
-          <Show when={!playbackStarting() && player()}>
+          <Show when={!playbackStarting() && player()?.item && player()}>
             {(status) => <div class="np-time">
               {playbackTime(status().position_s)}
               {status().duration_s ? ` / ${playbackTime(status().duration_s!)}` : ''}

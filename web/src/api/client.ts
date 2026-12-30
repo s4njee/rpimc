@@ -16,6 +16,7 @@ import type { ShareList } from './generated/ShareList';
 import type { Source } from './generated/Source';
 import type { SourceKind } from './generated/SourceKind';
 import type { Preferences } from './generated/Preferences';
+import type { StreetlightStatus } from './generated/StreetlightStatus';
 import type { SettingsView } from './generated/SettingsView';
 import type { PhonePairing } from './generated/PhonePairing';
 
@@ -98,6 +99,8 @@ export const api = {
     post<PlayResponse>('/api/files/play', { share, path, from_start: fromStart }),
   setFileWatched: (share: string, path: string, watched: boolean) =>
     post<void>('/api/files/watched', { share, path, watched }),
+  streetlight: () => request<StreetlightStatus>('/api/streetlight'),
+  openStreetlight: () => post<void>('/api/streetlight/open'),
   /** Tells the backend the page is up; the HDR handoff waits on this. */
   ready: (report: ReadyReport) => post('/api/ui/ready', report),
   bench: (result: unknown) => post('/api/bench', result),

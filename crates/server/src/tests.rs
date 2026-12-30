@@ -96,6 +96,10 @@ fn app(name: &str) -> TestApp {
         ))),
         recent_errors: Default::default(),
         settings: None,
+        streetlight: StreetlightConfig {
+            client: dir.join("streetlight-client"),
+            args: vec!["freya.local".into()],
+        },
     };
     let state = AppState::new("test-host".into(), "none".into(), services);
     pending.start(String::new(), state.ui_ready());
@@ -444,4 +448,43 @@ async fn a_browsed_file_shares_the_librarys_play_state() {
         post_status(&app, "/api/files/play", notes).await,
         StatusCode::UNPROCESSABLE_ENTITY
     );
+}
+
+#[tokio::test]
+async fn streetlight_opens_its_viewer_once_installed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = app("streetlight");
+    let open = || async {
+        let request = post_json("/api/streetlight/open", "{}");
+        let res = app.router.clone().oneshot(request).await.unwrap();
+        res.status()
+    };
+    let (_, body) = get_json(&app, "/api/streetlight").await;
+    assert_eq!(body["installed"], false);
+    assert_eq!(open().await, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let client = app.dir.join("streetlight-client");
+    let script = "#!/bin/sh\necho \"$1 $GDK_BACKEND\" > \"$0.args\"\nexec sleep 60\n";
+    std::fs::write(&client, script).unwrap();
+    std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (_, body) = get_json(&app, "/api/streetlight").await;
+    assert_eq!(body["installed"], true);
+    assert_eq!(open().await, StatusCode::NO_CONTENT);
+    assert_eq!(open().await, StatusCode::CONFLICT);
+
+    let mut status = app.state.player.subscribe();
+    let args = app.dir.join("streetlight-client.args");
+    let wait = std::time::Duration::from_secs(3);
+    tokio::time::timeout(wait, async {
+        while !std::fs::read_to_string(&args).is_ok_and(|a| a == "freya.local wayland\n") {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    app.state.player.stop().await;
+    let ended = status.wait_for(|s| s.state == rpimc_player::PlayerState::Idle);
+    let ended = tokio::time::timeout(wait, ended).await.unwrap().unwrap();
+    assert!(ended.error.is_none());
 }
