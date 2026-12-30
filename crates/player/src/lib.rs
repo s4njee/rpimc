@@ -748,8 +748,12 @@ impl Player {
                 cmd.arg(format!("--{option}={}", values.join(",")));
             }
         }
-        let stacked = files.len() > 1;
-        if !from_start && !stacked && !state.watched && state.position_s >= MIN_RESUME_S {
+        if files.len() > 1 {
+            // A film in parts plays as one file: position, length, resume
+            // and "watched" are the whole film's.
+            cmd.arg("--merge-files=yes");
+        }
+        if !from_start && !state.watched && state.position_s >= MIN_RESUME_S {
             cmd.arg(format!("--start={:.1}", state.position_s));
             status.position_s = state.position_s;
         }
@@ -1148,6 +1152,7 @@ async fn session(
     let mut last_saved = Instant::now();
     let mut last_motion = Instant::now();
     let mut opened = false;
+    let mut resuming = status.position_s > 0.0;
     let opening = Instant::now();
     // mpv can report the seek target as time-pos before reading a frame
     // there. Keep the last playable position if the share goes away.
@@ -1210,6 +1215,11 @@ async fn session(
                     Some("file-loaded" | "playback-restart") => {
                         opened = true;
                         last_motion = Instant::now();
+                        if std::mem::take(&mut resuming) {
+                            // --start holds for every file mpv opens: the
+                            // next episode must begin at its beginning.
+                            let _ = ipc.command(json!(["set_property", "start", "none"])).await;
+                        }
                     }
                     Some("end-file") => {
                         ended.eof = msg["reason"] == "eof";
@@ -1245,7 +1255,6 @@ async fn session(
                             countdown = None;
                             last_saved = Instant::now();
                         }
-                        // A new file of a stack may still be part of the film.
                         ended.eof = false;
                         seeking = false;
                         pending_position = None;

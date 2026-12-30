@@ -47,7 +47,10 @@ This checklist covers the [v1 scope and budgets](plan.md) and the [TV interactio
 
 ### Protect the library and playback
 
-- [ ] **08 · Limit LAN access to the intended phone flow.** The [Pi config](packaging/pi/config.toml) listens on all interfaces. Local checks cover settings and sources, while [library and player routes](crates/server/src/library.rs) and the event stream have wider access. Restrict private APIs and events to the kiosk by default. Verify that the server denies remote library reads, playback, watch edits and scans. A pairing code must work once, expire after five minutes and lock after five failed attempts. Protect key transfer or disable plain HTTP key entry by default. Check logs, diagnostics and fixtures for secrets.
+- [ ] **08 · Limit LAN access to the intended phone flow.**
+  - [x] Other devices reach only the phone page, its key submission and the health check, unless `lan_control` is on. Server tests cover library reads, playback, watched edits, scans and events from another device, and a pairing code that works once, expires and locks after five wrong tries.
+  - [ ] Key transfer from the phone is still plain HTTP; the README says so. Protect it or turn it off by default. Check logs, diagnostics and fixtures for secrets.
+  - Before: the [Pi config](packaging/pi/config.toml) listens on all interfaces. Local checks cover settings and sources, while [library and player routes](crates/server/src/library.rs) and the event stream have wider access. Restrict private APIs and events to the kiosk by default. Verify that the server denies remote library reads, playback, watch edits and scans. A pairing code must work once, expire after five minutes and lock after five failed attempts. Protect key transfer or disable plain HTTP key entry by default. Check logs, diagnostics and fixtures for secrets.
 
 - [ ] **09 · Survive a disappearing share.**
   - [x] Remember expected NFS and SMB mounts. Discard interrupted scans, keep matches and resume points, show **Unreachable**, and keep local titles playable.
@@ -60,7 +63,9 @@ This checklist covers the [v1 scope and budgets](plan.md) and the [TV interactio
   - [x] Exercise missing files, repeated OK, failed mpv launch, IPC timeout, player crashes, and service shutdown on both [playback routes](crates/player/src/lib.rs) in an ARM64 Debian VM with virtual DRM and playback fixtures.
   - [ ] Repeat on the Pi and TV with real SDR and HDR output. Verify the HDMI refresh rate and display ownership after failed playback and service shutdown.
 
-- [ ] **11 · Make Resume tell the truth.** Play a film and an episode past 30 seconds, stop, reboot and resume. Check Start over, the 90% threshold, credits, manual unwatched and Continue watching. Interrupt a long play and verify progress within one 10-second save interval. The player skips `--start` for stacked files. Resume the correct part and offset or suppress the offer for stacks. Finishing part one alone must never mark the whole film watched.
+- [ ] **11 · Make Resume tell the truth.**
+  - [x] A film in parts plays as one file (`--merge-files`), so its position, resume and 90% threshold are the whole film's. The next episode no longer starts at the resume point of the one before it. Resume points and watched marks reach the disk before a save returns.
+  - [ ] On the Pi, with parts in SDR and HDR too: play a film and an episode past 30 seconds, stop, reboot and resume. Check Start over, the 90% threshold, credits, manual unwatched and Continue watching. Interrupt a long play and verify progress within one 10-second save interval. The player skips `--start` for stacked files. Resume the correct part and offset or suppress the offer for stacks. Finishing part one alone must never mark the whole film watched.
 
 - [ ] **12 · Make matching accuracy a real test.** The [60-name movie corpus](crates/scrape/tests/corpus.rs) returns success when recordings are absent. Run `tools/record-fixtures` with a local TMDB key, review sanitized recordings and require complete offline replay in CI. Pass at least 57 of 60 under the corpus rules with zero wrong automatic matches. Keep the [20-series anime test](crates/scrape/tests/anime_series.rs) green. On an ambiguous episode, show unavailable details and preserve a manual correction across rescan.
 
