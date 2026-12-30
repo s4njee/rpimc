@@ -8,6 +8,7 @@ mod events;
 mod files;
 mod library;
 mod settings;
+mod streetlight;
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -33,6 +34,7 @@ use ts_rs::TS;
 
 pub use events::Event;
 pub use settings::{RestartRequest, Settings};
+pub use streetlight::StreetlightConfig;
 
 #[derive(Clone, Default)]
 pub struct RecentErrors(Arc<Mutex<VecDeque<String>>>);
@@ -81,6 +83,7 @@ pub struct AppState {
     network: Option<Arc<Network>>,
     pub recent_errors: RecentErrors,
     settings: Option<Settings>,
+    streetlight: StreetlightConfig,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -130,6 +133,7 @@ pub struct Services {
     pub network: Option<Arc<Network>>,
     pub recent_errors: RecentErrors,
     pub settings: Option<Settings>,
+    pub streetlight: StreetlightConfig,
 }
 
 impl AppState {
@@ -147,6 +151,7 @@ impl AppState {
             network,
             recent_errors,
             settings,
+            streetlight,
         } = services;
         let player_status = events::forward_player(&player, events.clone());
         Arc::new(Self {
@@ -167,6 +172,7 @@ impl AppState {
             network,
             recent_errors,
             settings,
+            streetlight,
         })
     }
 
@@ -189,6 +195,7 @@ pub fn router(state: Arc<AppState>, web_dir: &Path) -> Router {
         .merge(library::routes())
         .merge(files::routes())
         .merge(settings::routes())
+        .merge(streetlight::routes())
         .fallback_service(ui)
         .with_state(state)
 }

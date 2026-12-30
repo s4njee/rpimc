@@ -6,6 +6,7 @@ use rpimc_display::{CageConfig, DisplayMode};
 use rpimc_library::SourceConfig;
 use rpimc_player::PlayerConfig;
 use rpimc_scrape::anilist::TitleLanguage;
+use rpimc_server::StreetlightConfig;
 use serde::Deserialize;
 
 /// `~/.config/rpimc/config.toml`. Every key has a default, so the file is
@@ -19,6 +20,7 @@ pub struct Config {
     pub player: PlayerConfig,
     pub scrape: ScrapeConfig,
     pub shares: SharesConfig,
+    pub streetlight: StreetlightConfig,
 }
 
 /// Network shares found by zeroconf (plan.md L1.2).

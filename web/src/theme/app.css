@@ -620,3 +620,8 @@ kbd {
 .resume-shade { position: absolute; z-index: 4; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 72%, transparent); }
 .resume-dialog { display: flex; flex-wrap: wrap; gap: 20px; width: min(610px, 100%); padding: 40px; border: 1px solid var(--chip-border); border-radius: var(--radius-nav); background: var(--panel); }
 .resume-dialog h2 { width: 100%; }
+
+/* Stream from a PC */
+.screen-glyph { display: inline-block; width: 1.15em; height: 0.8em; border: 0.12em solid currentColor; border-radius: 0.12em; box-shadow: 0 0.22em 0 -0.08em currentColor; }
+.stream-page .empty p + p { margin-top: 16px; }
+.stream-page .empty .sub { margin-top: 36px; line-height: 1.7; }

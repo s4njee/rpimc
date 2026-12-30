@@ -49,6 +49,11 @@ discover = true
 # anilist_interval_ms = 2500
 # omdb_daily_requests = 1000
 
+# Stream, a PC's desktop and games on the TV, appears in the menu once
+# rpimc/packaging/pi/streetlight-build.sh has built Streetlight's viewer.
+# [streetlight]
+# args = ["192.168.1.20"]   # go straight to this PC's desktop
+
 # HDR goes through the handoff to Atrium's patched mpv, built into
 # /opt/rpimc-mpv by packaging/pi/install.sh. rpimc raises the connector's
 # max bpc to 12 itself once cage has let go of the display.
