@@ -131,7 +131,7 @@ impl Library {
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
             "SELECT e.id, e.season, e.episode FROM episode e
-             WHERE e.series_id = ?1 AND EXISTS (SELECT 1 FROM file f WHERE f.episode_id = e.id AND f.missing = 0)
+             WHERE e.series_id = ?1 AND EXISTS (SELECT 1 FROM episode_media f WHERE f.episode_id = e.id AND f.missing = 0)
              ORDER BY e.season, e.episode",
         )?;
         let rows = stmt.query_map([series_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
@@ -162,6 +162,11 @@ impl Library {
             params![from, into],
         )?;
         tx.execute(
+            "INSERT OR IGNORE INTO episode_file_link (file_id, episode_id)
+             SELECT file_id, ?2 FROM episode_file_link WHERE episode_id = ?1",
+            params![from, into],
+        )?;
+        tx.execute(
             "INSERT INTO episode_playstate (episode_id, position_s, duration_s, watched, play_count, last_played)
              SELECT ?2, position_s, duration_s, watched, play_count, last_played FROM episode_playstate WHERE episode_id = ?1
              ON CONFLICT(episode_id) DO UPDATE SET
@@ -187,14 +192,45 @@ impl Library {
     /// Episode details by episode id (anime, whose files and TMDB number
     /// differently). Returns how many episodes were described.
     pub fn apply_episode_metadata_by_id(&self, rows: &[(i64, EpisodeMetadata)]) -> Result<usize> {
+        self.replace_anime_episode_metadata(rows, &[])
+    }
+
+    /// Clears stale provider descriptions that no longer have a trusted mapping.
+    pub fn replace_anime_episode_metadata(
+        &self,
+        rows: &[(i64, EpisodeMetadata)],
+        unavailable: &[i64],
+    ) -> Result<usize> {
         let mut conn = self.db.lock();
         let tx = conn.transaction()?;
+        for id in unavailable {
+            let file: Option<String> = tx.query_row(
+                "SELECT path FROM episode_media WHERE episode_id = ?1 AND missing = 0 ORDER BY id LIMIT 1",
+                [id], |r| r.get(0),
+            ).optional()?;
+            let from_name = file
+                .as_deref()
+                .and_then(|file| std::path::Path::new(file).file_stem()?.to_str())
+                .map(crate::episodes::parse_episode);
+            let title = from_name
+                .as_ref()
+                .map(|name| name.title.as_str())
+                .filter(|title| !title.is_empty());
+            let date = from_name.as_ref().and_then(|name| name.air_date.as_deref());
+            tx.execute(
+                "UPDATE episode SET title = IIF(local & 1, title, ?2), overview = IIF(local & 2, overview, NULL),
+                     air_date = IIF(local & 4, air_date, ?3), still = NULL, still_url = NULL, runtime_min = NULL WHERE id = ?1",
+                params![id, title, date],
+            )?;
+        }
         let mut described = 0;
         for (id, e) in rows {
             described += tx.execute(
-                "UPDATE episode SET title = IIF(local, title, COALESCE(?2, title)),
-                     overview = IIF(local, overview, COALESCE(?3, overview)),
-                     air_date = COALESCE(air_date, ?4), still_url = COALESCE(?5, still_url),
+                "UPDATE episode SET title = IIF(local & 1, title, COALESCE(?2, title)),
+                     overview = IIF(local & 2, overview, COALESCE(?3, overview)),
+                     air_date = IIF(local & 4, air_date, COALESCE(?4, air_date)),
+                     still = IIF(?5 IS NOT NULL AND still_url IS NOT ?5, NULL, still),
+                     still_url = COALESCE(?5, still_url),
                      runtime_min = COALESCE(?6, runtime_min)
                  WHERE id = ?1",
                 params![

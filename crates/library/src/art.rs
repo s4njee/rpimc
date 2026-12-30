@@ -5,6 +5,7 @@
 //! gets a new file and URLs can be cached.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -81,20 +82,20 @@ fn derive(vfs: &dyn Vfs, kind: Kind, src: &Path, cache_dir: &Path) -> Result<Pat
     let img = image::load_from_memory(&vfs.read(src)?)
         .with_context(|| format!("decoding {}", src.display()))?;
     // Write then rename, so a concurrent request never serves half a file.
-    let tmp = out.with_extension("tmp");
-    match kind {
+    let mut tmp = tempfile::NamedTempFile::new_in(cache_dir)?;
+    let image = match kind {
         Kind::Card => img
             .resize_to_fill(CARD_W, CARD_H, FilterType::Triangle)
             .to_rgb8()
-            .save_with_format(&tmp, ImageFormat::Jpeg)?,
+            .into(),
         Kind::Hero => img
             .resize_to_fill(HERO_W, HERO_H, FilterType::Triangle)
             .to_rgb8()
-            .save_with_format(&tmp, ImageFormat::Jpeg)?,
+            .into(),
         Kind::Still => img
             .resize_to_fill(STILL_W, STILL_H, FilterType::Triangle)
             .to_rgb8()
-            .save_with_format(&tmp, ImageFormat::Jpeg)?,
+            .into(),
         // Keep transparency; never enlarge.
         Kind::Logo => {
             let fitted = if img.width() > LOGO_W || img.height() > LOGO_H {
@@ -102,10 +103,19 @@ fn derive(vfs: &dyn Vfs, kind: Kind, src: &Path, cache_dir: &Path) -> Result<Pat
             } else {
                 img
             };
-            fitted.to_rgba8().save_with_format(&tmp, ImageFormat::Png)?
+            fitted.to_rgba8().into()
         }
-    }
-    std::fs::rename(&tmp, &out)?;
+    };
+    let format = if matches!(kind, Kind::Logo) {
+        ImageFormat::Png
+    } else {
+        ImageFormat::Jpeg
+    };
+    let mut writer = BufWriter::new(tmp.as_file_mut());
+    image::DynamicImage::write_to(&image, &mut writer, format)?;
+    std::io::Write::flush(&mut writer)?;
+    drop(writer);
+    tmp.persist(&out)?;
     Ok(out)
 }
 

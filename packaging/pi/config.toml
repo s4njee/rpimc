@@ -4,14 +4,19 @@
 [server]
 listen = "0.0.0.0:8787"
 web_dir = "@HOME@/rpimc/web"
+# true lets other devices on the network browse the library and control
+# playback. Off, they reach only the phone page for provider keys.
+# lan_control = true
 
 [display]
 mode = "cage"
 
 [display.cage]
+# Use the same HDMI output here, in player.hdr.connector and in --drm-connector.
 connector = "HDMI-A-1"
-# 4K output at Wayland scale 2: Chromium renders the 1080p layout and cage
-# upscales it (spike: 56.5 fps vs 43 fps rendering at 4K).
+# The menus' mode; films switch the TV to their own size and frame rate. At
+# scale 2 the menus are a 1080p layout that cage upscales. For a 1080p TV, or
+# a Pi 4, use "1920x1080@60" with scale = 1.
 output_mode = "3840x2160@60"
 scale = 2
 
@@ -19,6 +24,12 @@ scale = 2
 # Find NFS/SMB servers by zeroconf and mount their movies, tv and anime
 # shares read-only under /media/rpimc (the helper is set up by install.sh).
 discover = true
+# xs_binary = "/usr/local/bin/xs"
+# An xs target is passed to the user-owned `xs mount --serve-only` process.
+# [[shares.xsync]]
+# name = "Remote films"
+# target = "user@server:/media/films"
+# kind = "movies"
 
 [library]
 # Each folder is one kind: "movies", "shows" or "anime".
@@ -37,11 +48,15 @@ discover = true
 # Anime titles: "english", "romaji" or "native" (each falls back to the
 # others). Changing it re-titles every anime.
 # anime_titles = "english"
+# tmdb_requests_per_second = 20
+# anilist_interval_ms = 2500
+# omdb_daily_requests = 1000
 
 # HDR goes through the handoff to Atrium's patched mpv, built into
 # /opt/rpimc-mpv by packaging/pi/install.sh. rpimc raises the connector's
 # max bpc to 12 itself once cage has let go of the display.
 [player.hdr]
+connector = "HDMI-A-1"
 mpv = "/opt/rpimc-mpv/bin/mpv"
 args = ["--vo=gpu", "--gpu-context=drm", "--hwdec=drm", "--gpu-hwdec-interop=drmprime-overlay",
         "--drm-drmprime-video-plane=primary", "--drm-draw-plane=overlay",

@@ -67,6 +67,8 @@ export function score(from: Rect, to: Rect, dir: Direction): number | null {
 
 export interface Nav {
   focus(el: HTMLElement | null | undefined): void;
+  clear(): void;
+  available(el: HTMLElement | null | undefined, within?: string): el is HTMLElement;
   /** `within` keeps the move inside one region (the benchmark uses it). */
   move(dir: Direction, within?: string): boolean;
   readonly current: HTMLElement | null;
@@ -76,14 +78,21 @@ export interface NavOptions {
   root?: ParentNode;
   rectOf?: RectOf;
   onFocus?: (el: HTMLElement) => void;
+  region?: () => string | undefined;
 }
 
-export function createNav({ root = document, rectOf = layoutRect, onFocus }: NavOptions = {}): Nav {
+export function createNav({ root = document, rectOf = layoutRect, onFocus, region = () => undefined }: NavOptions = {}): Nav {
   let current: HTMLElement | null = null;
   const memory = new Map<string, HTMLElement>();
 
+  function clear() {
+    current?.classList.remove('focused');
+    if (current instanceof HTMLInputElement) current.blur();
+    current = null;
+  }
+
   function focus(el: HTMLElement | null | undefined) {
-    if (!el || el === current) return;
+    if (el === current || !available(el)) return;
     current?.classList.remove('focused');
     current = el;
     el.classList.add('focused');
@@ -94,20 +103,29 @@ export function createNav({ root = document, rectOf = layoutRect, onFocus }: Nav
 
   function remembered(region: string): HTMLElement | null {
     const el = memory.get(region);
-    if (el?.isConnected) return el;
-    return root.querySelector<HTMLElement>(`[data-region="${region}"] [data-focusable]`);
+    if (available(el, region)) return el;
+    const candidates = root.querySelectorAll<HTMLElement>(`[data-region="${region}"] [data-focusable], [data-region="${region}"][data-focusable]`);
+    return Array.from(candidates).find((candidate) => available(candidate, region)) ?? null;
   }
 
-  function move(dir: Direction, within?: string): boolean {
-    if (!current) return false;
+  function available(el: HTMLElement | null | undefined, within = region()): el is HTMLElement {
+    if (!el?.isConnected || el.closest('[inert]') || (within && regionOf(el) !== within)) return false;
+    const rect = rectOf(el);
+    return rect.w > 0 && rect.h > 0;
+  }
+
+  function move(dir: Direction, within = region()): boolean {
+    if (!available(current, within)) return false;
     const fromRegion = regionOf(current);
     const from = rectOf(current);
     let best: HTMLElement | null = null;
     let bestScore = Infinity;
     for (const el of root.querySelectorAll<HTMLElement>('[data-focusable]')) {
-      if (el === current) continue;
+      if (el === current || el.closest('[inert]')) continue;
       if (within && regionOf(el) !== within) continue;
-      const s = score(from, rectOf(el), dir);
+      const rect = rectOf(el);
+      if (rect.w <= 0 || rect.h <= 0) continue;
+      const s = score(from, rect, dir);
       if (s !== null && s < bestScore) {
         best = el;
         bestScore = s;
@@ -121,7 +139,7 @@ export function createNav({ root = document, rectOf = layoutRect, onFocus }: Nav
       // An exit rule goes to that region's memory (or its first item);
       // otherwise the target region's memory, if any, beats the nearest item.
       const target = exit ? remembered(exit) : region ? memory.get(region) : undefined;
-      if (target?.isConnected) best = target;
+      if (available(target)) best = target;
     }
     focus(best);
     return true;
@@ -129,6 +147,8 @@ export function createNav({ root = document, rectOf = layoutRect, onFocus }: Nav
 
   return {
     focus,
+    clear,
+    available,
     move,
     get current() {
       return current;

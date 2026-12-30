@@ -6,6 +6,7 @@ export type VideoStream = { codec: string, width: number, height: number,
  */
 fps_num: number, fps_den: number, bit_depth: number, 
 /**
- * "hdr10", "hlg" or "dv5"/"dv8"…; None for SDR.
+ * "hdr10", "hlg" or a Dolby Vision profile. "dv8" has an HDR10 base,
+ * "dv8.2" an SDR base and "dv8.4" an HLG base. None for plain SDR.
  */
 hdr: string | null, };

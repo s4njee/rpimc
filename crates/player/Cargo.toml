@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+evdev.workspace = true
 rpimc-display.workspace = true
 rpimc-library.workspace = true
 serde.workspace = true
@@ -16,3 +17,6 @@ ts-rs.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = { version = "0.13", features = ["tokio"] }

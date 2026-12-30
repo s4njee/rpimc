@@ -2,6 +2,7 @@
 //! discovery task (which fills it) and the Files screen (which browses it).
 
 use std::collections::HashSet;
+use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::RwLock;
 use std::time::Duration;
@@ -10,7 +11,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Notify};
 use tracing::info;
 
-use crate::{Protocol, Share, check, distinct};
+use crate::{Protocol, Share, address, check, distinct};
 
 /// How long a mount may take before the server counts as unreachable.
 const MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -141,28 +142,37 @@ impl Network {
         self.helper.is_none() || self.mounted().contains(&self.mount_point(share))
     }
 
+    /// Names the mount a share has now; a new mount in the same place has
+    /// another. None while it isn't mounted.
+    pub fn mount_id(&self, share: &Share) -> Option<u64> {
+        let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        mount_id(&info, &self.mount_point(share))
+    }
+
     /// Mounts a share unless it already is, and returns where.
     pub async fn mount(&self, share: &Share) -> Result<PathBuf, String> {
         let target = self.mount_point(share);
         let _one = self.mounting.lock().await;
-        if self.is_mounted(share) {
-            return Ok(target);
-        }
         let Some(helper) = &self.helper else {
             return Ok(target);
         };
-        let out = Command::new("sudo")
-            .arg("-n")
-            .arg(helper)
-            .args(["mount", share.protocol.as_str(), &share.host, &share.remote])
-            .kill_on_drop(true)
-            .output();
-        match tokio::time::timeout(MOUNT_TIMEOUT, out).await {
-            Ok(Ok(out)) if out.status.success() => Ok(target),
-            Ok(Ok(out)) => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
-            Ok(Err(e)) => Err(format!("running sudo: {e}")),
-            Err(_) => Err("timed out".into()),
+        if self.is_mounted(share) {
+            if !moved(share, &target).await {
+                return Ok(target);
+            }
+            info!(host = %share.host, share = %share.remote, address = ?share.address, "the server moved: mounting again");
+            run_helper(helper, &["unmount", &target.to_string_lossy()]).await?;
         }
+        let mount = ["mount", share.protocol.as_str(), &share.host, &share.remote];
+        let Some(address) = share.address.map(|a| a.to_string()) else {
+            return run_helper(helper, &mount).await.map(|()| target);
+        };
+        match run_helper(helper, &[&mount[..], &[&address]].concat()).await {
+            // A helper from before addresses; install.sh replaces it.
+            Err(e) if e.contains("usage:") => run_helper(helper, &mount).await,
+            result => result,
+        }
+        .map(|()| target)
     }
 
     /// `path` inside a mounted share. Only plain relative paths, and only
@@ -213,6 +223,55 @@ impl Network {
         holding.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
         holding.into_iter().map(|(_, path)| path).collect()
     }
+}
+
+async fn run_helper(helper: &Path, args: &[&str]) -> Result<(), String> {
+    let out = Command::new("sudo")
+        .arg("-n")
+        .arg(helper)
+        .args(args)
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(MOUNT_TIMEOUT, out).await {
+        Ok(Ok(out)) if out.status.success() => Ok(()),
+        Ok(Ok(out)) => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+        Ok(Err(e)) => Err(format!("running sudo: {e}")),
+        Err(_) => Err("timed out".into()),
+    }
+}
+
+/// Whether the share at `target` was mounted from an address that no longer
+/// answers, while the server answers at another.
+async fn moved(share: &Share, target: &Path) -> bool {
+    let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let Some(old) = mounted_address(&info, target) else {
+        return false;
+    };
+    share.address.is_some_and(|new| new != old)
+        && address::reachable(&[old], &[2049, 111, 445])
+            .await
+            .is_none()
+}
+
+fn mount_id(mountinfo: &str, target: &Path) -> Option<u64> {
+    // The last one listed is on top.
+    mountinfo.lines().rev().find_map(|line| {
+        let mut fields = line.split(' ');
+        let id = fields.next()?.parse().ok()?;
+        (Path::new(fields.nth(3)?) == target).then_some(id)
+    })
+}
+
+/// The `addr=` of the NFS or SMB mount at `target`.
+fn mounted_address(mountinfo: &str, target: &Path) -> Option<Ipv4Addr> {
+    mountinfo.lines().rev().find_map(|line| {
+        let (mount, filesystem) = line.split_once(" - ")?;
+        (Path::new(mount.split(' ').nth(4)?) == target)
+            .then(|| filesystem.split([' ', ',']))?
+            .find_map(|option| option.strip_prefix("addr="))?
+            .parse()
+            .ok()
+    })
 }
 
 #[cfg(test)]
@@ -275,6 +334,24 @@ mod tests {
         for bad in ["..", "/etc", "a/../..", "link", "missing"] {
             assert!(net.resolve(&share, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn reads_the_address_a_share_is_mounted_from() {
+        let info = "\
+36 25 0:32 / / rw - ext4 /dev/sda1 rw
+90 36 0:50 / /media/rpimc/freya-local/movies ro,nosuid shared:1 - nfs4 freya.local:/mnt/raid6/movies ro,vers=4.2,soft,clientaddr=192.168.1.50,addr=192.168.1.217
+";
+        let at = |target| mounted_address(info, Path::new(target));
+        assert_eq!(
+            at("/media/rpimc/freya-local/movies"),
+            Some(Ipv4Addr::new(192, 168, 1, 217))
+        );
+        assert_eq!(at("/"), None);
+        let id = |target| mount_id(info, Path::new(target));
+        assert_eq!(id("/media/rpimc/freya-local/movies"), Some(90));
+        assert_eq!(id("/media/rpimc/freya-local/tv"), None);
+        assert_eq!(at("/media/rpimc/freya-local/tv"), None);
     }
 
     #[test]

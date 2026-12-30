@@ -26,7 +26,7 @@ SRC="$HOME/.cache/rpimc/mpv"
 STAMP="$PREFIX/share/rpimc-mpv-build"
 
 BUILD_DEPS=(
-  git meson ninja-build pkg-config
+  build-essential git meson ninja-build pkg-config
   libavcodec-dev libavformat-dev libavfilter-dev libavutil-dev libswscale-dev libswresample-dev
   libplacebo-dev libass-dev liblua5.2-dev libzimg-dev liblcms2-dev libuchardet-dev
   libbluray-dev libdvdnav-dev

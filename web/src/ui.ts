@@ -21,6 +21,7 @@ const focusListeners = new Set<(el: HTMLElement) => void>();
  * focused text field also takes the keyboard so typing goes into it.
  */
 export const nav = createNav({
+  region: () => trap() ?? undefined,
   onFocus: (el) => {
     if (el instanceof HTMLInputElement) el.focus();
     else if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
@@ -61,6 +62,7 @@ export function toast(text: string, ms = 4000) {
  * element; screens handle it where it makes sense, by delegation.
  */
 export function activate(el: HTMLElement) {
+  if (!nav.available(el)) return;
   el.dispatchEvent(new CustomEvent('activate', { bubbles: true }));
 }
 
@@ -68,7 +70,10 @@ export function activate(el: HTMLElement) {
 const backHandlers: (() => boolean)[] = [];
 export function onBack(fn: () => boolean): () => void {
   backHandlers.push(fn);
-  return () => backHandlers.splice(backHandlers.indexOf(fn), 1);
+  return () => {
+    const index = backHandlers.indexOf(fn);
+    if (index >= 0) backHandlers.splice(index, 1);
+  };
 }
 export function back(): boolean {
   for (let i = backHandlers.length - 1; i >= 0; i--) if (backHandlers[i]()) return true;

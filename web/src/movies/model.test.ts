@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MovieCard } from '../api/generated/MovieCard';
-import { badges, clock, progress, ratingLabel, runtime, versionLabel, view } from './model';
+import { badges, clock, progress, ratingLabel, runtime, titleInitial, versionLabel, view } from './model';
 
 const card = (over: Partial<MovieCard>): MovieCard => ({
   id: 1,
@@ -15,13 +15,16 @@ const card = (over: Partial<MovieCard>): MovieCard => ({
   duration_s: 6000,
   position_s: 0,
   watched: false,
+  genres: [],
+  rating: null,
+  last_played: null,
   ...over,
 });
 
 describe('view', () => {
   const movies = [
-    card({ id: 1, sort_title: 'matrix', year: 1999, added_at: 5, height: 2160, hdr: 'hdr10' }),
-    card({ id: 2, sort_title: 'arrival', year: 2016, added_at: 9, watched: true }),
+    card({ id: 1, sort_title: 'matrix', year: 1999, added_at: 5, height: 2160, hdr: 'hdr10', genres: ['Science Fiction'], rating: 8.7 }),
+    card({ id: 2, sort_title: 'arrival', year: 2016, added_at: 9, watched: true, genres: ['Science Fiction'], rating: 8 }),
     card({ id: 3, sort_title: 'heat', year: 1995, added_at: 1 }),
   ];
   const ids = (list: MovieCard[]) => list.map((m) => m.id);
@@ -30,6 +33,7 @@ describe('view', () => {
     expect(ids(view(movies, 'all', 'title'))).toEqual([2, 3, 1]);
     expect(ids(view(movies, 'all', 'year'))).toEqual([2, 1, 3]);
     expect(ids(view(movies, 'all', 'added'))).toEqual([2, 1, 3]);
+    expect(ids(view(movies, 'all', 'rating'))).toEqual([1, 2, 3]);
   });
 
   it('filters', () => {
@@ -37,11 +41,17 @@ describe('view', () => {
     expect(ids(view(movies, '4k', 'title'))).toEqual([1]);
     expect(ids(view(movies, 'hdr', 'title'))).toEqual([1]);
     expect(ids(view(movies, 'unmatched', 'title'))).toEqual([]);
+    expect(ids(view(movies, 'unwatched', 'title', 'Science Fiction'))).toEqual([1]);
   });
 
   it('does not reorder the input', () => {
     view(movies, 'all', 'title');
     expect(ids(movies)).toEqual([1, 2, 3]);
+  });
+
+  it('groups accented and non-letter initials for the title jump', () => {
+    expect(titleInitial('Été')).toBe('E');
+    expect(titleInitial('2046')).toBe('#');
   });
 });
 
@@ -98,7 +108,7 @@ describe('series helpers', () => {
 
   it('puts shows in progress first for Next up', () => {
     const s = (id: number, last_played: number | null, unwatched: number) =>
-      ({ id, title: `T${id}`, sort_title: `t${id}`, year: null, added_at: id, has_poster: false, match_state: 'pending', format: null, episodes: 10, unwatched, last_played });
+      ({ id, title: `T${id}`, sort_title: `t${id}`, year: null, added_at: id, has_poster: false, match_state: 'pending', format: null, episodes: 10, unwatched, last_played, alternate_titles: [] });
     const ids = seriesView([s(1, null, 10), s(2, 100, 3), s(3, 200, 0), s(4, 50, 5)], 'all', 'next').map((x) => x.id);
     expect(ids).toEqual([2, 4, 3, 1]);
   });

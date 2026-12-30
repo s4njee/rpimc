@@ -30,20 +30,29 @@ pub struct Omdb {
     http: Arc<dyn Http>,
     key: String,
     limit: RateLimit,
+    pub daily_limit: u32,
 }
 
 impl Omdb {
     pub fn new(http: Arc<dyn Http>, key: &str) -> Self {
+        Self::with_daily_limit(http, key, 1000)
+    }
+
+    pub fn with_daily_limit(http: Arc<dyn Http>, key: &str, daily_limit: u32) -> Self {
         // The free tier allows 1,000 a day; one a second is plenty.
         Self {
             http,
             key: key.trim().to_owned(),
             limit: RateLimit::per_second(1),
+            daily_limit,
         }
     }
 
     pub async fn ratings(&self, imdb_id: &str) -> Result<Vec<Rating>, ProviderError> {
-        if !imdb_id.starts_with("tt") || !imdb_id[2..].bytes().all(|b| b.is_ascii_digit()) {
+        if imdb_id.len() <= 2
+            || !imdb_id.starts_with("tt")
+            || !imdb_id[2..].bytes().all(|b| b.is_ascii_digit())
+        {
             return Err(ProviderError::Bad(format!("not an IMDb id: {imdb_id}")));
         }
         // OMDb only takes its key in the query: the URL is never logged raw.
@@ -54,9 +63,40 @@ impl Omdb {
             .get(Request::get(url.clone()))
             .await
             .map_err(ProviderError::Transport)?;
+        if res.status == 401 {
+            return Err(ProviderError::Auth { provider: PROVIDER });
+        }
+        if res.status == 429 {
+            return self
+                .pause(Duration::from_secs(res.retry_after.unwrap_or(3600)))
+                .await;
+        }
         let json: Value = serde_json::from_slice(&res.body)
             .map_err(|e| ProviderError::Bad(format!("{}: {e}", redact(&url))))?;
-        parse(res.status, &json)
+        match parse(res.status, &json) {
+            Err(ProviderError::RateLimited { retry_after, .. }) => self.pause(retry_after).await,
+            result => result,
+        }
+    }
+
+    async fn pause(&self, retry_after: Duration) -> Result<Vec<Rating>, ProviderError> {
+        self.limit.pause(retry_after).await;
+        Err(ProviderError::RateLimited {
+            provider: PROVIDER,
+            retry_after,
+        })
+    }
+
+    pub async fn pause_for_quota(&self, retry_after: Duration) -> ProviderError {
+        self.limit.pause(retry_after).await;
+        ProviderError::RateLimited {
+            provider: PROVIDER,
+            retry_after,
+        }
+    }
+
+    pub async fn is_paused(&self) -> bool {
+        self.limit.is_paused().await
     }
 }
 
@@ -72,7 +112,7 @@ pub fn parse(status: u16, json: &Value) -> Result<Vec<Rating>, ProviderError> {
             },
             e if e.contains("not found") || e.contains("Incorrect IMDb") => ProviderError::NotFound,
             _ if status == 401 => ProviderError::Auth { provider: PROVIDER },
-            e => ProviderError::Bad(format!("{PROVIDER}: {e}")),
+            _ => ProviderError::Bad(format!("{PROVIDER} lookup failed (HTTP {status})")),
         });
     }
     let votes = json["imdbVotes"]

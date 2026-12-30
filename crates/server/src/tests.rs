@@ -73,7 +73,7 @@ fn app(name: &str) -> TestApp {
     for source in &sources {
         library.scan(source, |_| {}).unwrap();
     }
-    let display = Supervisor::spawn(DisplayMode::None, CageConfig::default(), String::new());
+    let (display, pending) = Supervisor::prepare(DisplayMode::None, CageConfig::default());
     let player = Player::new(PlayerConfig::default(), display, false, library.clone());
     let services = Services {
         library,
@@ -94,9 +94,12 @@ fn app(name: &str) -> TestApp {
                 Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/movies"),
             ],
         ))),
+        recent_errors: Default::default(),
+        settings: None,
     };
     let state = AppState::new("test-host".into(), "none".into(), services);
-    let router = router(state.clone(), &dir.join("web"));
+    pending.start(String::new(), state.ui_ready());
+    let router = router(state.clone(), &dir.join("web"), true);
     TestApp { state, router, dir }
 }
 
@@ -129,6 +132,94 @@ async fn health_reports_host_and_mode() {
 }
 
 #[tokio::test]
+async fn other_devices_reach_only_the_phone_page() {
+    let app = app("lan");
+    std::fs::write(app.dir.join("web/phone.html"), "phone").unwrap();
+    std::fs::write(app.dir.join("web/phone.js"), "phone").unwrap();
+    let closed = router(app.state.clone(), &app.dir.join("web"), false);
+    let status = async |peer: &str, method: &str, path: &str, host: &str, origin: Option<&str>| {
+        let peer: std::net::SocketAddr = peer.parse().unwrap();
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", host)
+            .header("content-type", "application/json")
+            .extension(axum::extract::ConnectInfo(peer));
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        closed
+            .clone()
+            .oneshot(request.body(Body::from("{}")).unwrap())
+            .await
+            .unwrap()
+            .status()
+    };
+    const PHONE: &str = "192.168.1.50:40000";
+    const TV: &str = "127.0.0.1:40000";
+    let lan = "192.168.1.2:8787";
+    let kiosk = "127.0.0.1:8787";
+    for (method, path) in [
+        ("GET", "/"),
+        ("GET", "/movies/1"),
+        ("GET", "/api/movies"),
+        ("GET", "/api/shows"),
+        ("GET", "/api/shares"),
+        ("GET", "/api/events"),
+        ("GET", "/api/sources"),
+        ("GET", "/api/settings"),
+        ("POST", "/api/movies/1/play"),
+        ("POST", "/api/movies/1/watched"),
+        ("POST", "/api/library/scan"),
+        ("POST", "/api/player/stop"),
+        ("POST", "/api/bench"),
+        ("POST", "/api/ui/ready"),
+        // Paths are compared as sent, so spelling one differently is no way in.
+        ("GET", "/phone.html/../api/movies"),
+        ("GET", "//api/movies"),
+    ] {
+        assert_eq!(
+            status(PHONE, method, path, lan, None).await,
+            StatusCode::FORBIDDEN,
+            "{method} {path}"
+        );
+        // Claiming to be the kiosk doesn't help another device.
+        assert_eq!(
+            status(PHONE, method, path, kiosk, None).await,
+            StatusCode::FORBIDDEN,
+            "{method} {path}"
+        );
+    }
+    for path in ["/phone.html", "/phone.js", "/api/health"] {
+        assert_eq!(status(PHONE, "GET", path, lan, None).await, StatusCode::OK);
+    }
+    // Reaches its handler, which wants a pairing code.
+    assert_ne!(
+        status(PHONE, "POST", "/api/phone/keys", lan, None).await,
+        StatusCode::FORBIDDEN
+    );
+    for path in ["/", "/api/movies", "/api/shows"] {
+        assert_eq!(status(TV, "GET", path, kiosk, None).await, StatusCode::OK);
+    }
+    // A web page in the kiosk's browser, or a name pointed at loopback.
+    assert_eq!(
+        status(
+            TV,
+            "POST",
+            "/api/player/stop",
+            kiosk,
+            Some("http://evil.example")
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status(TV, "GET", "/api/movies", "evil.example:8787", None).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
 async fn unknown_paths_get_the_app_shell() {
     let app = app("shell");
     let res = app
@@ -149,11 +240,21 @@ async fn unknown_paths_get_the_app_shell() {
 async fn ready_reports_wake_waiters() {
     let app = app("ready");
     let mut rx = app.state.ui_ready();
-    app.router
-        .clone()
-        .oneshot(post_json("/api/ui/ready", r#"{"load_ms":450}"#))
-        .await
-        .unwrap();
+    for (peer, expected) in [
+        ("192.0.2.1:9000", StatusCode::FORBIDDEN),
+        ("127.0.0.1:9000", StatusCode::OK),
+    ] {
+        let mut request = post_json("/api/ui/ready", r#"{"load_ms":450}"#);
+        request
+            .headers_mut()
+            .insert("host", "127.0.0.1:8787".parse().unwrap());
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        let response = app.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        assert_eq!(rx.has_changed().unwrap(), expected == StatusCode::OK);
+    }
     assert!(rx.has_changed().unwrap());
     assert_eq!(rx.borrow_and_update().load_ms, Some(450));
 }

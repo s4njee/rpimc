@@ -4,4 +4,4 @@ import type { EpisodeEntry } from "./EpisodeEntry";
 /**
  * A season's episodes. `season` is None for absolute numbering, 0 for specials.
  */
-export type SeasonEntry = { season: number | null, episodes: Array<EpisodeEntry>, };
+export type SeasonEntry = { season: number | null, title: string | null, overview: string | null, episodes: Array<EpisodeEntry>, };

@@ -74,4 +74,21 @@ describe('createNav', () => {
     expect(nav.move('left', 'grid')).toBe(false);
     expect(nav.current?.id).toBe('c0');
   });
+
+  it('skips an inert page and clears a detached focus ring', () => {
+    const { nav, $ } = setup();
+    const old = $('c0');
+    nav.focus(old);
+    old.parentElement!.setAttribute('inert', '');
+    expect(nav.available(old)).toBe(false);
+    nav.focus($('home'));
+    expect(nav.move('right')).toBe(false);
+    nav.focus(old);
+    expect(nav.current?.id).toBe('home');
+    const home = $('home');
+    home.remove();
+    expect(nav.available(home)).toBe(false);
+    nav.clear();
+    expect(home.classList.contains('focused')).toBe(false);
+  });
 });

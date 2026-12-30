@@ -129,12 +129,20 @@ pub struct AniList {
 
 impl AniList {
     pub fn new(http: Arc<dyn Http>) -> Self {
+        Self::with_gap(http, Duration::from_millis(2500))
+    }
+
+    pub fn with_gap(http: Arc<dyn Http>, gap: Duration) -> Self {
         // AniList allows 90 a minute (less when degraded); Atrium's tested
         // pace keeps well under it.
         Self {
             http,
-            limit: RateLimit::new(Duration::from_millis(2500)),
+            limit: RateLimit::new(gap.max(Duration::from_millis(2500))),
         }
+    }
+
+    pub async fn is_paused(&self) -> bool {
+        self.limit.is_paused().await
     }
 
     async fn query(&self, query: &str, variables: Value) -> Result<Value, ProviderError> {

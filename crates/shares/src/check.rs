@@ -30,6 +30,14 @@ pub fn host(h: &str) -> Result<&str, String> {
     }
 }
 
+/// A private IPv4 address, for a server whose name leads elsewhere.
+pub fn address(a: &str) -> Result<&str, String> {
+    match a.parse::<Ipv4Addr>() {
+        Ok(ip) if ip.is_private() => Ok(a),
+        _ => Err(format!("{a:?} is not a LAN address")),
+    }
+}
+
 fn plain(part: &str, allow_space: bool) -> bool {
     !part.is_empty()
         && part != "."
@@ -113,6 +121,10 @@ mod tests {
             ".local",
         ] {
             assert!(host(bad).is_err(), "{bad}");
+        }
+        assert!(address("192.168.1.99").is_ok());
+        for bad in ["8.8.8.8", "127.0.0.1", "freya.local", "10.0.0.5,rw", ""] {
+            assert!(address(bad).is_err(), "{bad}");
         }
     }
 

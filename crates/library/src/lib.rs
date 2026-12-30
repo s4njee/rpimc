@@ -10,6 +10,7 @@ pub mod episodes;
 mod loose;
 mod meta;
 pub mod names;
+pub mod network;
 pub mod probe;
 mod scan;
 mod series;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use ts_rs::TS;
 
 pub use anime::{AnimeMapRow, EpisodeNumber};
@@ -32,7 +34,7 @@ pub use meta::{
 };
 pub use probe::Probe;
 pub use scan::ScanStats;
-pub use series::{EpisodeEntry, Item, SeasonEntry, SeriesCard, SeriesDetail};
+pub use series::{ContinuingEpisode, EpisodeEntry, Item, SeasonEntry, SeriesCard, SeriesDetail};
 pub use series_meta::{EpisodeMetadata, SeriesMetadata, SeriesQuery};
 pub use vfs::VfsEntry;
 
@@ -78,6 +80,35 @@ pub struct Source {
     /// "config" (config.toml) or "zeroconf" (a share found on the network,
     /// mounted by rpimc: scanned only while actually mounted).
     pub origin: String,
+    pub managed: bool,
+    pub health: String,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub network_mount: Option<PathBuf>,
+}
+
+pub struct PreparedScan {
+    source: Source,
+    listing: vfs::Listing,
+    stable_series_ids: Option<std::collections::HashMap<String, String>>,
+}
+
+fn source_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Source> {
+    let kind: String = r.get(3)?;
+    Ok(Source {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        path: r.get(2)?,
+        kind: match kind.as_str() {
+            "shows" => SourceKind::Shows,
+            "anime" => SourceKind::Anime,
+            _ => SourceKind::Movies,
+        },
+        origin: r.get(4)?,
+        managed: r.get(5)?,
+        health: r.get(6)?,
+        network_mount: r.get::<_, Option<String>>(7)?.map(PathBuf::from),
+    })
 }
 
 /// One card in the Movies grid.
@@ -100,6 +131,10 @@ pub struct MovieCard {
     pub duration_s: Option<f64>,
     pub position_s: f64,
     pub watched: bool,
+    pub genres: Vec<String>,
+    pub rating: Option<f64>,
+    #[ts(type = "number | null")]
+    pub last_played: Option<i64>,
 }
 
 /// A playable file of a movie.
@@ -133,7 +168,79 @@ pub struct Library {
     art_store: PathBuf,
 }
 
+struct Durable<'a>(&'a Library);
+
+impl Drop for Durable<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .db
+            .lock()
+            .pragma_update(None, "synchronous", "NORMAL");
+    }
+}
+
 impl Library {
+    pub fn scrape_queue_report(path: &Path) -> Result<Vec<String>> {
+        let conn = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut output = Vec::new();
+        for (label, table) in [("movies", "scrape_job"), ("series", "series_job")] {
+            let mut stmt = conn.prepare(&format!("SELECT provider, state, COUNT(*) FROM {table} GROUP BY provider, state ORDER BY provider, state"))?;
+            let rows = stmt.query_map([], |row| {
+                Ok(format!(
+                    "{label} {} {} {}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u32>(2)?
+                ))
+            })?;
+            output.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+        Ok(output)
+    }
+
+    pub fn backup_database(path: &Path, destination: &Path) -> Result<()> {
+        let conn = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        conn.backup(
+            rusqlite::MAIN_DB,
+            destination,
+            rusqlite::backup::NO_PROGRESS,
+        )?;
+        Ok(())
+    }
+
+    pub fn validate_backup(path: &Path) -> Result<()> {
+        let conn = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let result: String = conn.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+        anyhow::ensure!(result == "ok", "database integrity check failed");
+        let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        anyhow::ensure!(
+            version > 0 && version as usize <= db::schema_version(),
+            "unsupported library schema {version}"
+        );
+        conn.prepare("SELECT id, path, kind FROM source")?;
+        conn.prepare("SELECT id, movie_id, path FROM file")?;
+        Ok(())
+    }
+
+    pub fn restore_database(destination: &Path, source: &Path) -> Result<()> {
+        let mut conn = rusqlite::Connection::open(destination)?;
+        conn.restore(
+            rusqlite::MAIN_DB,
+            source,
+            None::<fn(rusqlite::backup::Progress)>,
+        )?;
+        Ok(())
+    }
     /// Opens the database; downloaded artwork is kept in `art/` beside it.
     pub fn open(db_path: &Path, art_cache: PathBuf) -> Result<Self> {
         Ok(Self {
@@ -175,12 +282,15 @@ impl Library {
         let tx = conn.transaction()?;
         // Configured sources gone from the config stop being scanned; their
         // films and play state stay until removed explicitly.
-        tx.execute("UPDATE source SET enabled = 0 WHERE origin = 'config'", [])?;
+        tx.execute(
+            "UPDATE source SET enabled = 0 WHERE origin = 'config' AND managed = 0",
+            [],
+        )?;
         for s in sources {
             tx.execute(
                 "INSERT INTO source (path, kind, name, origin, enabled) VALUES (?1, ?2, ?3, 'config', 1)
                  ON CONFLICT(path) DO UPDATE SET kind = excluded.kind, name = excluded.name,
-                     origin = 'config', enabled = 1",
+                     origin = 'config', enabled = 1, managed = 0",
                 params![s.path.to_string_lossy(), s.kind.as_str(), s.name],
             )?;
         }
@@ -193,6 +303,32 @@ impl Library {
             .collect())
     }
 
+    pub fn add_local_source(&self, source: &SourceConfig) -> Result<bool> {
+        let changed = self.db.lock().execute(
+            "INSERT INTO source (path, kind, name, managed) VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT(path) DO UPDATE SET kind = excluded.kind, name = excluded.name, managed = 1,
+                 origin = 'config', enabled = 1, health = 'checking' WHERE source.enabled = 0",
+            params![source.path.to_str().context("source path must be UTF-8")?, source.kind.as_str(), source.name],
+        )?;
+        Ok(changed != 0)
+    }
+
+    pub fn disable_local_source(&self, id: i64) -> Result<bool> {
+        let changed = self.db.lock().execute(
+            "UPDATE source SET enabled = 0 WHERE id = ?1 AND managed = 1 AND enabled = 1",
+            [id],
+        )?;
+        Ok(changed != 0)
+    }
+
+    pub fn set_source_health(&self, id: i64, health: &str) -> Result<()> {
+        self.db.lock().execute(
+            "UPDATE source SET health = ?2 WHERE id = ?1",
+            params![id, health],
+        )?;
+        Ok(())
+    }
+
     /// Records a share found and mounted by zeroconf discovery as a source.
     /// A path the config already names stays a config source.
     pub fn add_discovered_source(
@@ -203,8 +339,9 @@ impl Library {
     ) -> Result<Source> {
         let path = path.to_string_lossy();
         self.db.lock().execute(
-            "INSERT INTO source (path, kind, name, origin, enabled) VALUES (?1, ?2, ?3, 'zeroconf', 1)
-             ON CONFLICT(path) DO UPDATE SET enabled = 1,
+            "INSERT INTO source (path, kind, name, origin, enabled, network_mount)
+             VALUES (?1, ?2, ?3, 'zeroconf', 1, ?1)
+             ON CONFLICT(path) DO UPDATE SET enabled = 1, network_mount = ?1,
                  kind = CASE origin WHEN 'zeroconf' THEN excluded.kind ELSE kind END,
                  name = CASE origin WHEN 'zeroconf' THEN excluded.name ELSE name END",
             params![path, kind.as_str(), name],
@@ -219,44 +356,104 @@ impl Library {
     pub fn sources(&self) -> Result<Vec<Source>> {
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, name, path, kind, origin FROM source WHERE enabled = 1 ORDER BY name",
+            "SELECT id, name, path, kind, origin, managed, health, network_mount FROM source WHERE enabled = 1 ORDER BY name",
         )?;
-        let rows = stmt.query_map([], |r| {
-            let kind: String = r.get(3)?;
-            Ok(Source {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                path: r.get(2)?,
-                kind: match kind.as_str() {
-                    "shows" => SourceKind::Shows,
-                    "anime" => SourceKind::Anime,
-                    _ => SourceKind::Movies,
-                },
-                origin: r.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map([], source_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn remember_network_mount(&self, source_id: i64, mount: &Path) -> Result<()> {
+        self.db.lock().execute(
+            "UPDATE source SET network_mount = ?2 WHERE id = ?1 AND network_mount IS NOT ?2",
+            params![source_id, mount.to_string_lossy()],
+        )?;
+        Ok(())
+    }
+
+    pub fn file_source(&self, file_id: i64) -> Result<Source> {
+        Ok(self.db.lock().query_row(
+            "SELECT s.id, s.name, s.path, s.kind, s.origin, s.managed, s.health, s.network_mount
+             FROM file f JOIN source s ON s.id = f.source_id WHERE f.id = ?1",
+            [file_id],
+            source_row,
+        )?)
     }
 
     /// Scans one source. `progress` gets the running count of entries walked.
     pub fn scan(&self, source: &Source, progress: impl FnMut(u32)) -> Result<ScanStats> {
+        self.scan_while(source, progress, || true)
+    }
+
+    /// A cancelled walk must leave the previous listing and play state intact.
+    pub fn scan_while(
+        &self,
+        source: &Source,
+        progress: impl FnMut(u32),
+        active: impl FnOnce() -> bool,
+    ) -> Result<ScanStats> {
         // An unmounted share leaves an empty folder: scanning it would mark
         // every film missing. Discovered shares must be mount points.
         if source.origin == "zeroconf" && !is_mount_point(Path::new(&source.path)) {
             bail!("{} is not mounted", source.path);
         }
+        let scan = self.prepare_scan(source, progress, false, || true)?;
+        let mut active = Some(active);
+        self.commit_scan(scan, || active.take().is_none_or(|active| active()))
+    }
+
+    /// Collect the filesystem snapshot without holding the database lock.
+    /// The caller can discard it if the mount went away during the walk.
+    pub fn prepare_scan(
+        &self,
+        source: &Source,
+        mut progress: impl FnMut(u32),
+        network: bool,
+        active: impl Fn() -> bool,
+    ) -> Result<PreparedScan> {
         let root = Path::new(&source.path);
-        // Walk before taking the database: over a network this is the slow part.
-        let mut progress = progress;
-        let listing = vfs::Listing::new(self.vfs.walk(root, &mut progress)?);
+        let listing =
+            vfs::Listing::new(self.vfs.walk_while(root, &mut progress, network, &active)?);
+        let stable_series_ids = (source.kind != SourceKind::Movies)
+            .then(|| listing.stable_series_ids(&*self.vfs, root, network, &active))
+            .transpose()?;
+        Ok(PreparedScan {
+            source: source.clone(),
+            listing,
+            stable_series_ids,
+        })
+    }
+
+    /// Apply a complete snapshot. A replaced mount can invalidate it at
+    /// either end of the transaction. The guard must never do remote I/O.
+    pub fn commit_scan(
+        &self,
+        scan: PreparedScan,
+        mut active: impl FnMut() -> bool,
+    ) -> Result<ScanStats> {
+        let PreparedScan {
+            source,
+            listing,
+            stable_series_ids,
+        } = scan;
+        let root = Path::new(&source.path);
+        let stable_id_stamp = stable_series_ids.as_ref().map(vfs::stable_id_stamp);
         let mut conn = self.db.lock();
         let tx = conn.transaction()?;
-        let rules: i64 = tx.query_row(
-            "SELECT name_rules FROM source WHERE id = ?1",
-            [source.id],
-            |r| r.get(0),
+        if !active() {
+            bail!("scan cancelled for {}", source.name);
+        }
+        let (rules, sidecars, stable_before): (i64, Option<String>, Option<String>) = tx.query_row(
+            "SELECT name_rules, sidecar_stamp, stable_id_stamp FROM source WHERE id = ?1 AND enabled = 1 AND kind = ?2",
+            params![source.id, source.kind.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        let reparse = rules < names::NAME_RULES;
+        let sidecar_stamp = listing.sidecar_stamp();
+        let reparse = rules < names::NAME_RULES
+            || (stable_before != stable_id_stamp
+                && (stable_before.is_some()
+                    || stable_series_ids
+                        .as_ref()
+                        .is_some_and(|ids| !ids.is_empty())));
         if reparse {
             // Folds depend on where files land: they are rebuilt when the
             // series are matched again after this scan.
@@ -267,8 +464,33 @@ impl Library {
         }
         let mut stats = match source.kind {
             SourceKind::Movies => scan::scan_movies(&tx, source.id, root, &listing, reparse)?,
-            kind => series_scan::scan_series(&tx, source.id, kind, root, &listing, reparse)?,
+            kind => series_scan::scan_series(
+                &tx,
+                source.id,
+                kind,
+                root,
+                &listing,
+                stable_series_ids.as_ref().expect("series source"),
+                reparse,
+            )?,
         };
+        if sidecars.as_deref() != Some(&sidecar_stamp) {
+            if source.kind == SourceKind::Movies {
+                tx.execute(
+                    "INSERT INTO scrape_job (movie_id, provider)
+                     SELECT DISTINCT movie_id, 'local' FROM file WHERE source_id = ?1 AND missing = 0 AND movie_id IS NOT NULL
+                     ON CONFLICT(movie_id, provider) DO UPDATE SET state = 'pending', attempts = 0, next_attempt = 0, last_error = NULL",
+                    [source.id],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO series_job (series_id, provider)
+                     SELECT DISTINCT e.series_id, 'local' FROM file f JOIN episode e ON f.episode_id = e.id WHERE f.source_id = ?1 AND f.missing = 0
+                     ON CONFLICT(series_id, provider) DO UPDATE SET state = 'pending', attempts = 0, next_attempt = 0, last_error = NULL",
+                    [source.id],
+                )?;
+            }
+        }
         if reparse && source.kind != SourceKind::Movies {
             // Files may have moved between episodes: match and map again.
             tx.execute(
@@ -278,9 +500,12 @@ impl Library {
             )?;
         }
         tx.execute(
-            "UPDATE source SET name_rules = ?2 WHERE id = ?1",
-            params![source.id, names::NAME_RULES],
+            "UPDATE source SET name_rules = ?2, sidecar_stamp = ?3, stable_id_stamp = ?4 WHERE id = ?1",
+            params![source.id, names::NAME_RULES, sidecar_stamp, stable_id_stamp],
         )?;
+        if !active() {
+            bail!("scan cancelled for {}", source.name);
+        }
         tx.commit()?;
         stats.source = source.name.clone();
         Ok(stats)
@@ -308,7 +533,9 @@ impl Library {
                     COALESCE(
                       (SELECT MAX(f.duration_s) FROM file f WHERE f.movie_id = m.id AND f.missing = 0 AND f.part = 0),
                       (SELECT SUM(f.duration_s) FROM file f WHERE f.movie_id = m.id AND f.missing = 0 AND f.part > 0)),
-                    COALESCE(p.position_s, 0), COALESCE(p.watched, 0)
+                    COALESCE(p.position_s, 0), COALESCE(p.watched, 0), m.genres,
+                    (SELECT r.value FROM rating r WHERE r.movie_id = m.id AND r.source = 'tmdb'),
+                    p.last_played
              FROM movie m LEFT JOIN playstate p ON p.movie_id = m.id
              WHERE EXISTS (SELECT 1 FROM file f WHERE f.movie_id = m.id AND f.missing = 0) AND {filter}
              ORDER BY m.sort_title, m.year"
@@ -327,6 +554,9 @@ impl Library {
                 duration_s: r.get(9)?,
                 position_s: r.get(10)?,
                 watched: r.get(11)?,
+                genres: meta::list_of(r.get(12)?),
+                rating: r.get(13)?,
+                last_played: r.get(14)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -368,6 +598,19 @@ impl Library {
         let mut stmt =
             conn.prepare("SELECT id, path FROM file WHERE probe IS NULL AND missing = 0 LIMIT ?1")?;
         let rows = stmt.query_map([limit], |r| {
+            Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn unprobed_from_source(&self, id: i64, limit: u32) -> Result<Vec<(i64, PathBuf)>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT f.id, f.path FROM file f JOIN source s ON s.id = f.source_id
+             WHERE s.id = ?1 AND s.enabled = 1 AND s.health = 'ok'
+               AND f.probe IS NULL AND f.missing = 0 LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![id, limit], |r| {
             Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -415,6 +658,14 @@ impl Library {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    /// While held, commits reach the disk before they return, so a power cut
+    /// can't take them back. The rest of the library can be scanned again and
+    /// doesn't pay for that.
+    fn durable(&self) -> Result<Durable<'_>> {
+        self.db.lock().pragma_update(None, "synchronous", "FULL")?;
+        Ok(Durable(self))
     }
 
     /// Saves a resume point during or after playback.
@@ -466,7 +717,7 @@ impl Library {
 
     /// The clear logo, scaled down and kept transparent.
     pub fn logo(&self, movie_id: i64) -> Result<Option<PathBuf>> {
-        self.derived(movie_id, "logo", art::logo)
+        self.derived(movie_id, "COALESCE(local_logo, logo)", art::logo)
     }
 
     fn derived(
@@ -491,17 +742,77 @@ impl Library {
         }
     }
 
+    /// Publishes a scaled file at a URL keyed by the bytes it will serve.
+    /// A hard link avoids keeping a second copy for the immutable URL.
+    pub fn publish_art(&self, path: &Path) -> Result<String> {
+        let contents = std::fs::read(path)?;
+        let ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("jpg");
+        let name = format!("{:x}.{ext}", Sha256::digest(contents));
+        let dir = self.art_cache.join("content");
+        std::fs::create_dir_all(&dir)?;
+        match std::fs::hard_link(path, dir.join(&name)) {
+            Ok(()) => Ok(name),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(name),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn immutable_art(&self, name: &str) -> Option<PathBuf> {
+        let (hash, ext) = name.split_once('.')?;
+        (hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && matches!(ext, "png" | "jpg"))
+        .then(|| self.art_cache.join("content").join(name))
+    }
+
+    pub fn art_size(&self) -> Result<u64> {
+        let mut bytes = 0;
+        for dir in [
+            &self.art_cache,
+            &self.art_store.join("tmdb"),
+            &self.art_store.join("anilist"),
+        ] {
+            let entries = match std::fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            for entry in entries.flatten() {
+                let metadata = entry.metadata()?;
+                if metadata.is_file() {
+                    bytes += metadata.len();
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
     /// Deletes cached derivatives and downloaded originals no film uses.
     /// Returns (files removed, bytes left in the cache and store).
     pub fn sweep_art(&self) -> Result<(usize, u64)> {
+        self.sweep_art_with_grace(std::time::Duration::ZERO)
+    }
+
+    pub fn sweep_art_with_grace(&self, grace: std::time::Duration) -> Result<(usize, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let old_enough = |metadata: &std::fs::Metadata| {
+            grace.is_zero()
+                || metadata
+                    .modified()
+                    .and_then(|t| t.elapsed().map_err(std::io::Error::other))
+                    .is_ok_and(|age| age >= grace)
+        };
         let sources: Vec<String> = {
             let conn = self.db.lock();
             let mut stmt = conn.prepare(
                 "SELECT poster FROM movie UNION SELECT fanart FROM movie UNION SELECT provider_poster FROM movie
-                 UNION SELECT provider_backdrop FROM movie UNION SELECT logo FROM movie
+                 UNION SELECT provider_backdrop FROM movie UNION SELECT logo FROM movie UNION SELECT local_logo FROM movie
                  UNION SELECT poster FROM series UNION SELECT fanart FROM series
                  UNION SELECT provider_poster FROM series UNION SELECT provider_backdrop FROM series
-                 UNION SELECT logo FROM series UNION SELECT still FROM episode",
+                 UNION SELECT logo FROM series UNION SELECT local_logo FROM series UNION SELECT still FROM episode",
             )?;
             stmt.query_map([], |r| r.get::<_, Option<String>>(0))?
                 .filter_map(|r| r.ok().flatten())
@@ -526,13 +837,34 @@ impl Library {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if !path.is_file() {
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if !metadata.is_file() {
                     continue;
                 }
-                if keep.contains(&path) {
-                    bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
-                } else if std::fs::remove_file(&path).is_ok() {
+                if !keep.contains(&path)
+                    && old_enough(&metadata)
+                    && std::fs::remove_file(&path).is_ok()
+                {
                     removed += 1;
+                } else {
+                    bytes += metadata.len();
+                }
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(self.art_cache.join("content")) {
+            for entry in entries.flatten() {
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if !metadata.is_file() || metadata.nlink() > 1 {
+                    continue;
+                }
+                if old_enough(&metadata) && std::fs::remove_file(entry.path()).is_ok() {
+                    removed += 1;
+                } else {
+                    bytes += metadata.len();
                 }
             }
         }
@@ -543,6 +875,15 @@ impl Library {
 /// True when `path` is the root of a mounted filesystem (its device differs
 /// from its parent's).
 pub fn is_mount_point(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    return network::MountTable::read().is_mount_point(path);
+
+    #[cfg(not(target_os = "linux"))]
+    return is_mount_point_by_device(path);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_mount_point_by_device(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let (Ok(own), Some(Ok(parent))) = (
         std::fs::metadata(path),

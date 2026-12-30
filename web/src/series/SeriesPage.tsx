@@ -1,17 +1,22 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { api, subscribe } from '../api/client';
 import type { SeriesCard } from '../api/generated/SeriesCard';
-import { type GridCard, type GridHandle, PosterGrid } from '../movies/PosterGrid';
-import { nav, onFocus } from '../ui';
+import { type GridCard, PosterGrid } from '../movies/PosterGrid';
+import { nav } from '../ui';
+import { EmptyLibrary } from '../library/EmptyLibrary';
+import type { SourceKind } from '../api/generated/SourceKind';
+import type { SourceStatus } from '../library/sourceStatus';
+import { createGridFocus } from '../movies/gridFocus';
+import { storedView } from '../viewState';
 
 type Sort = 'title' | 'added' | 'next';
-type Filter = 'all' | 'films' | 'unwatched' | 'unmatched';
+type Filter = 'all' | 'series' | 'films' | 'unwatched' | 'unmatched';
 const SORTS: Sort[] = ['title', 'next', 'added'];
 const SORT_LABELS: Record<Sort, string> = { title: 'A–Z', next: 'Next up', added: 'Recently added' };
-const FILTER_LABELS: Record<Filter, string> = { all: 'All', films: 'Films', unwatched: 'Unwatched', unmatched: 'Unmatched' };
+const FILTER_LABELS: Record<Filter, string> = { all: 'All', series: 'Series', films: 'Films', unwatched: 'Unwatched', unmatched: 'Unmatched' };
 /** Anime keeps its films here (AniList's MOVIE format), so they get a filter. */
 const filtersFor = (kind: 'shows' | 'anime'): Filter[] =>
-  kind === 'anime' ? ['all', 'films', 'unwatched', 'unmatched'] : ['all', 'unwatched', 'unmatched'];
+  kind === 'anime' ? ['all', 'series', 'films', 'unwatched', 'unmatched'] : ['all', 'unwatched', 'unmatched'];
 
 export const isFilm = (s: SeriesCard) => s.format === 'MOVIE';
 
@@ -20,6 +25,8 @@ export function view(series: SeriesCard[], filter: Filter, sort: Sort): SeriesCa
     switch (filter) {
       case 'films':
         return isFilm(s);
+      case 'series':
+        return !isFilm(s);
       case 'unwatched':
         return s.unwatched > 0;
       case 'unmatched':
@@ -50,15 +57,23 @@ export function SeriesPage(props: {
   kind: 'shows' | 'anime';
   host: string;
   hidden: boolean;
+  sourceStatus: SourceStatus;
+  onSetup: (kind: SourceKind) => void;
   onOpen: (id: number) => void;
   ref: (h: { focusCard: (id: number) => void }) => void;
 }) {
   const [series, setSeries] = createSignal<SeriesCard[]>([]);
   const [loaded, setLoaded] = createSignal(false);
-  const [sort, setSort] = createSignal<Sort>('title');
-  const [filter, setFilter] = createSignal<Filter>('all');
-  const [focusId, setFocusId] = createSignal<number | null>(null);
-  let grid: GridHandle | undefined;
+  const [sort, setSort] = storedView<Sort>(`${props.kind}.sort`, 'title');
+  const [filter, setFilter] = storedView<Filter>(`${props.kind}.filter`, 'all');
+  let page!: HTMLElement;
+  let refreshId = 0;
+  let allFilter: HTMLDivElement | undefined;
+
+  function clearFilters() {
+    nav.focus(allFilter);
+    setFilter('all');
+  }
 
   const shown = createMemo(() => view(series(), filter(), sort()));
   const cards = createMemo((): GridCard[] =>
@@ -68,7 +83,7 @@ export function SeriesPage(props: {
       meta: [
         s.year,
         isFilm(s) && s.episodes === 1 ? 'Film' : `${s.episodes} ${s.episodes === 1 ? 'episode' : 'episodes'}`,
-        s.unwatched > 0 && s.unwatched < s.episodes ? `${s.unwatched} unwatched` : null,
+        isFilm(s) ? null : `${s.unwatched} unwatched`,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -78,31 +93,22 @@ export function SeriesPage(props: {
       watched: s.unwatched === 0,
     })),
   );
+  const grid = createGridFocus(props.kind, cards, () => page, () => !props.hidden, loaded);
 
   async function refresh() {
+    const request = ++refreshId;
     try {
-      setSeries(await api.series(props.kind));
+      const items = await api.series(props.kind);
+      if (request !== refreshId) return;
+      setSeries(items);
       setLoaded(true);
-      // The cards were replaced, the focused one with them.
-      restoreFocus();
     } catch {
       // Reconnecting: refreshed on the next event.
     }
   }
 
-  function restoreFocus() {
-    queueMicrotask(() => {
-      const id = focusId();
-      const el = (id !== null && grid?.element(id)) || document.querySelector<HTMLElement>('[data-region="grid"] .card');
-      if (el && nav.current?.classList.contains('card')) nav.focus(el);
-    });
-  }
-
   onMount(() => {
-    props.ref({
-      focusCard: (id) =>
-        queueMicrotask(() => nav.focus(grid?.element(id) ?? document.querySelector<HTMLElement>('[data-region="grid"] .card'))),
-    });
+    props.ref({ focusCard: grid.focusCard });
     void refresh();
     let timer = 0;
     const unsubscribe = subscribe(
@@ -114,14 +120,9 @@ export function SeriesPage(props: {
       },
       refresh,
     );
-    const stopFocus = onFocus((el) => {
-      if (!el.classList.contains('card')) return;
-      setFocusId(Number(el.dataset.id));
-      grid?.focused(el);
-    });
     onCleanup(() => {
       unsubscribe();
-      stopFocus();
+      refreshId++;
       clearTimeout(timer);
     });
   });
@@ -130,7 +131,7 @@ export function SeriesPage(props: {
   const count = () => `${shown().length} ${shown().length === 1 ? 'series' : 'series'}`;
 
   return (
-    <main class="page" style={{ display: props.hidden ? 'none' : undefined }}>
+    <main class="page" ref={page} style={{ display: props.hidden ? 'none' : undefined }}>
       <header class="page-head">
         <div>
           <h1>{title}</h1>
@@ -146,7 +147,6 @@ export function SeriesPage(props: {
           data-focusable
           on:activate={() => {
             setSort(SORTS[(SORTS.indexOf(sort()) + 1) % SORTS.length]);
-            restoreFocus();
           }}
         >
           Sort: {SORT_LABELS[sort()]}
@@ -156,11 +156,9 @@ export function SeriesPage(props: {
             <div
               class="chip"
               classList={{ active: filter() === f }}
+              ref={(el) => { if (f === 'all') allFilter = el; }}
               data-focusable
-              on:activate={() => {
-                setFilter(f);
-                restoreFocus();
-              }}
+              on:activate={() => setFilter(f)}
             >
               {FILTER_LABELS[f]}
             </div>
@@ -172,15 +170,14 @@ export function SeriesPage(props: {
         when={shown().length > 0}
         fallback={
           <Show when={loaded()}>
-            <div class="empty">
-              <Show when={series().length === 0} fallback={<p>Nothing matches this filter.</p>}>
-                <h2>No {props.kind === 'anime' ? 'anime' : 'shows'} yet</h2>
-                <p>
-                  Add a folder with <code>kind = "{props.kind}"</code> to <code>~/.config/rpimc/config.toml</code>, or turn
-                  on <code>[shares] discover</code> to find a <code>{props.kind === 'anime' ? 'anime' : 'tv'}</code> share on the network.
-                </p>
-              </Show>
-            </div>
+            <Show when={series().length === 0} fallback={
+              <div class="empty" data-region="grid">
+                <p>Nothing matches this filter.</p>
+                <button type="button" class="button" data-focusable onClick={clearFilters} on:activate={clearFilters}>Clear filters</button>
+              </div>
+            }>
+              <EmptyLibrary kind={props.kind} status={props.sourceStatus} onSetup={props.onSetup} />
+            </Show>
           </Show>
         }
       >
@@ -191,7 +188,7 @@ export function SeriesPage(props: {
             if (id > 0) props.onOpen(id);
           }}
         >
-          <PosterGrid movies={cards()} focusId={focusId()} ref={(h) => (grid = h)} />
+          <PosterGrid movies={cards()} focusId={grid.focusId()} ref={grid.setGrid} />
         </div>
       </Show>
     </main>

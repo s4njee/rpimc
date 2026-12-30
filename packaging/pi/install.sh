@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare a Raspberry Pi 5 (Raspberry Pi OS Trixie Lite) for rpimc. Runs ON
+# Prepare a Raspberry Pi 4 or 5 (Raspberry Pi OS Trixie Lite) for rpimc. Runs ON
 # the Pi as the user rpimc runs as; tools/deploy.sh --install copies this
 # folder over and runs it. Idempotent: a second run changes nothing.
 #
@@ -71,7 +71,7 @@ uid=$(id -u)
 home=$HOME
 
 log "packages"
-packages=(cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse
+packages=(ca-certificates cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse
   nfs-common cifs-utils smbclient avahi-utils)
 missing=()
 for p in "${packages[@]}"; do
