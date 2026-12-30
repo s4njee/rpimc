@@ -7,7 +7,8 @@
 #   tools/deploy.sh --install        # also run it: packages, CMA, HDR player, boot service
 #
 # Installs to ~/rpimc/{bin,web,packaging} on the Pi; the config at
-# ~/.config/rpimc/config.toml is created once and never overwritten.
+# ~/.config/rpimc/config.toml is created once and never overwritten. The version
+# it replaces is kept (packaging/pi/versions.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -42,7 +43,10 @@ cargo pi --locked
 [[ $web == 1 ]] && tools/web-build.sh
 
 ssh "$host" 'mkdir -p rpimc/bin rpimc/web rpimc/packaging .config/rpimc'
-rsync -az target/aarch64-unknown-linux-gnu/release/{rpimc,rpimc-mount} "$host:rpimc/bin/"
+# Keep the installed version and its library: versions.sh restore goes back.
+rsync -az packaging/pi/versions.sh "$host:rpimc/versions.sh"
+ssh "$host" 'rpimc/versions.sh save'
+rsync -az target/aarch64-unknown-linux-gnu/release/{rpimc,rpimc-mount,rpimc-xsfs} "$host:rpimc/bin/"
 if [[ $web == 1 ]]; then
   rsync -az --delete web/dist/ "$host:rpimc/web/"
 fi
@@ -68,6 +72,7 @@ esac
 ssh -t "$host" '
   if systemctl is-enabled --quiet rpimc.service 2>/dev/null; then
     sudo systemctl restart rpimc.service && echo "restarted rpimc.service"
+    echo "to go back: ssh -t '"$host"' rpimc/versions.sh restore"
   else
     echo "installed (boot service disabled or missing, use tools/deploy.sh --install)"
   fi

@@ -1,9 +1,8 @@
 //! Network shares found by zeroconf (plan.md L1.2).
 //!
 //! Servers are found through mDNS/DNS-SD (`avahi-browse`): any host
-//! advertising `_xsync-ssh._tcp`, `_nfs._tcp` or `_smb._tcp`. An xs advert
-//! names its folder (packaging/server/share-xs.sh). The others are asked for
-//! NFS exports (`showmount`, plus paths an `_nfs._tcp` advert names) and SMB
+//! advertising `_xsfs._tcp`, `_nfs._tcp` or `_smb._tcp`. An xsfs advert names
+//! its exports. The others are asked for NFS exports (`showmount`, plus paths an `_nfs._tcp` advert names) and SMB
 //! shares (`smbclient -L`). The same folder over several protocols is one
 //! share at one mount point: xs is used first, then NFS, then SMB. Shares named like a library folder become
 //! sources; mounting is done by the root helper `rpimc-mount`, which applies
@@ -16,6 +15,8 @@ pub mod xs;
 
 pub use network::{Network, Remote};
 
+use std::net::SocketAddr;
+
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -23,7 +24,7 @@ use ts_rs::TS;
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum Protocol {
-    /// xsync over SSH.
+    /// xsfs, the network filesystem of the xs tools (crates/xsfs).
     Xs,
     Nfs,
     Smb,
@@ -46,11 +47,6 @@ impl Protocol {
             Self::Smb => 2,
         }
     }
-
-    /// `remote` is a path on the server, not a share name.
-    pub fn has_paths(self) -> bool {
-        self != Self::Smb
-    }
 }
 
 /// What a share holds, guessed from its name.
@@ -63,14 +59,6 @@ pub enum Kind {
     Anime,
 }
 
-/// How to log in to an xs server, from its advert.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Login {
-    /// None: the name of the user rpimc runs as.
-    pub user: Option<String>,
-    pub port: u16,
-}
-
 /// One export or share on one server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
@@ -78,40 +66,33 @@ pub struct Share {
     /// The server's mDNS name, e.g. "freya.local".
     pub host: String,
     pub protocol: Protocol,
-    /// The xs or NFS export path ("/mnt/raid6/movies") or SMB share name ("tmp").
+    /// The xsfs export ("anime"), NFS export path ("/mnt/raid6/movies") or SMB share name ("tmp").
     pub remote: String,
     /// The name the share goes by: the export's last path component or the
     /// SMB share name.
     pub name: String,
+    /// Where an xsfs server may listen, the likeliest first.
     #[serde(skip)]
     #[ts(skip)]
-    pub login: Option<Login>,
+    pub addresses: Vec<SocketAddr>,
 }
 
 impl Share {
     pub fn new(host: &str, protocol: Protocol, remote: &str) -> Self {
         let name = match protocol {
-            Protocol::Xs | Protocol::Nfs => remote
+            Protocol::Nfs => remote
                 .trim_end_matches('/')
                 .rsplit('/')
                 .next()
                 .unwrap_or(remote),
-            Protocol::Smb => remote,
+            Protocol::Xs | Protocol::Smb => remote,
         };
         Self {
             host: host.to_owned(),
             protocol,
             remote: remote.to_owned(),
             name: name.to_owned(),
-            login: None,
-        }
-    }
-
-    /// The `xs mount` target: "sanjee@freya.local:/mnt/raid6".
-    pub fn xs_target(&self) -> String {
-        match self.login.as_ref().and_then(|l| l.user.as_ref()) {
-            Some(user) => format!("{user}@{}:{}", self.host, self.remote),
-            None => format!("{}:{}", self.host, self.remote),
+            addresses: Vec::new(),
         }
     }
 
@@ -196,7 +177,7 @@ mod tests {
     #[test]
     fn library_shares_are_chosen_by_protocol() {
         let shares = [
-            Share::new("freya.local", Protocol::Xs, "/mnt/raid6/anime"),
+            Share::new("freya.local", Protocol::Xs, "anime"),
             Share::new("freya.local", Protocol::Smb, "movies"),
             Share::new("freya.local", Protocol::Nfs, "/mnt/raid6"),
             Share::new("freya.local", Protocol::Nfs, "/mnt/raid6/movies"),

@@ -33,15 +33,19 @@ struct Args {
     /// The folder holding ca.pem, client.pem and client.key.
     #[arg(long)]
     certificates: PathBuf,
-    /// Where the server listens.
-    #[arg(long)]
-    address: SocketAddr,
+    /// Where the server listens. Repeat it to have several tried in turn.
+    #[arg(long, required = true)]
+    address: Vec<SocketAddr>,
     /// The name its certificate has to carry, such as freya.local.
     #[arg(long)]
     name: String,
     #[arg(long)]
     export: String,
-    mountpoint: PathBuf,
+    /// Only see whether the export can be mounted.
+    #[arg(long)]
+    check: bool,
+    #[arg(required_unless_present = "check")]
+    mountpoint: Option<PathBuf>,
 }
 
 fn tls(dir: &Path) -> Result<rustls::ClientConfig, String> {
@@ -68,13 +72,16 @@ fn tls(dir: &Path) -> Result<rustls::ClientConfig, String> {
 
 async fn run(args: Args) -> Result<(), String> {
     let target = Arc::new(Target {
-        address: args.address,
+        addresses: args.address,
         name: ServerName::try_from(args.name.clone()).map_err(|e| e.to_string())?,
         export: args.export.clone(),
         tls: Arc::new(tls(&args.certificates)?),
     });
     let demand = Link::new(target.clone());
     let root = demand.root().await?;
+    let Some(mountpoint) = args.mountpoint.filter(|_| !args.check) else {
+        return Ok(());
+    };
     let files = fs::Fs::new(
         tokio::runtime::Handle::current(),
         demand,
@@ -92,11 +99,11 @@ async fn run(args: Args) -> Result<(), String> {
         MountOption::Subtype("xsfs".into()),
         MountOption::FSName(format!("{}:/{}", args.name, args.export)),
     ];
-    let at = args.mountpoint.clone();
+    let at = mountpoint.clone();
     let mut session = tokio::task::spawn_blocking(move || Session::new(files, &at, &options))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| format!("mounting {}: {e}", args.mountpoint.display()))?;
+        .map_err(|e| format!("mounting {}: {e}", mountpoint.display()))?;
     let mut unmounter = session.unmount_callable();
     let mut serving = tokio::task::spawn_blocking(move || session.run());
     println!("ready");

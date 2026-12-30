@@ -160,7 +160,7 @@ impl MountTable {
 fn share_fs(fs: &str) -> bool {
     matches!(
         fs,
-        "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "fuse.sshfs"
+        "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "fuse.sshfs" | "fuse.xsfs"
     )
 }
 

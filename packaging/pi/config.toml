@@ -4,6 +4,9 @@
 [server]
 listen = "0.0.0.0:8787"
 web_dir = "@HOME@/rpimc/web"
+# true lets other devices on the network browse the library and control
+# playback. Off, they reach only the phone page for provider keys.
+# lan_control = true
 
 [display]
 mode = "cage"
@@ -18,12 +21,11 @@ output_mode = "3840x2160@60"
 scale = 2
 
 [shares]
-# Find xs, NFS and SMB servers by zeroconf and mount their movies, tv and anime
+# Find xsfs, NFS and SMB servers by zeroconf and mount their movies, tv and anime
 # shares read-only under /media/rpimc (the helper is set up by install.sh).
 discover = true
-# A folder offered several ways is read through xs (xsync over SSH), else NFS,
-# else SMB; packaging/server/share-xs.sh offers folders through xs.
-# Default: ~/.local/bin/xs, else the xs on the PATH.
+# This Pi's certificate for xsfs servers: ca.pem, client.pem and client.key.
+# xsfs_certificates = "/home/me/.config/rpimc/xsfs"
 # xs_binary = "/usr/local/bin/xs"
 # An xs target is passed to the user-owned `xs mount --serve-only` process.
 # [[shares.xsync]]

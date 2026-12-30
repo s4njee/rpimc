@@ -10,7 +10,7 @@ export type Share = {
  */
 host: string, protocol: Protocol, 
 /**
- * The xs or NFS export path ("/mnt/raid6/movies") or SMB share name ("tmp").
+ * The xsfs export ("anime"), NFS export path ("/mnt/raid6/movies") or SMB share name ("tmp").
  */
 remote: string, 
 /**

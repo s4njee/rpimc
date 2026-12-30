@@ -168,6 +168,18 @@ pub struct Library {
     art_store: PathBuf,
 }
 
+struct Durable<'a>(&'a Library);
+
+impl Drop for Durable<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .db
+            .lock()
+            .pragma_update(None, "synchronous", "NORMAL");
+    }
+}
+
 impl Library {
     pub fn scrape_queue_report(path: &Path) -> Result<Vec<String>> {
         let conn = rusqlite::Connection::open_with_flags(
@@ -646,6 +658,14 @@ impl Library {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    /// While held, commits reach the disk before they return, so a power cut
+    /// can't take them back. The rest of the library can be scanned again and
+    /// doesn't pay for that.
+    fn durable(&self) -> Result<Durable<'_>> {
+        self.db.lock().pragma_update(None, "synchronous", "FULL")?;
+        Ok(Durable(self))
     }
 
     /// Saves a resume point during or after playback.

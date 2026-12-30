@@ -1,4 +1,4 @@
-//! Finds xs, NFS and SMB servers by zeroconf, mounts the shares that look like
+//! Finds xsfs, NFS and SMB servers by zeroconf, mounts the shares that look like
 //! libraries (movies, tv, anime) through the root helper, and adds them as
 //! sources (plan.md L1.2).
 

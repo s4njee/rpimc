@@ -6,7 +6,6 @@ use rpimc_display::{CageConfig, DisplayMode};
 use rpimc_library::SourceConfig;
 use rpimc_player::PlayerConfig;
 use rpimc_scrape::anilist::TitleLanguage;
-use rpimc_shares::xs::{self, Tools};
 use serde::Deserialize;
 
 /// `~/.config/rpimc/config.toml`. Every key has a default, so the file is
@@ -26,14 +25,17 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SharesConfig {
-    /// Find xs, NFS and SMB servers by zeroconf and mount their library shares.
+    /// Find xsfs, NFS and SMB servers by zeroconf and mount their library shares.
     pub discover: bool,
     pub every_minutes: u64,
     /// The root mount helper, run through `sudo -n`.
     pub helper: PathBuf,
-    /// xsync's `xs`. Unset: `~/.local/bin/xs`, where `xs deploy` puts it,
-    /// else the one on the PATH.
-    pub xs_binary: Option<PathBuf>,
+    /// This machine's xsfs certificate: a folder with ca.pem, client.pem and
+    /// client.key. Unset: `~/.config/rpimc/xsfs`. Without one, folders are
+    /// read over NFS and SMB only.
+    pub xsfs_certificates: Option<PathBuf>,
+    /// xsync's `xs`, for `[[shares.xsync]]`.
+    pub xs_binary: PathBuf,
     pub xsync: Vec<XsyncSource>,
 }
 
@@ -46,20 +48,18 @@ pub struct XsyncSource {
 }
 
 impl SharesConfig {
-    /// How to run xs for the shares zeroconf finds.
-    pub fn xs_tools(&self) -> Tools {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let xs = self
-            .xs_binary
-            .clone()
-            .or_else(|| xs::installed(home.as_deref()?))
-            .unwrap_or_else(|| PathBuf::from("xs"));
-        // Deployed next to rpimc's own `bin` (tools/deploy.sh).
-        let ssh = std::env::current_exe()
-            .ok()
-            .and_then(|exe| Some(exe.parent()?.parent()?.join("packaging/pi/xs-ssh")))
-            .filter(|p| p.is_file());
-        Tools { xs, ssh }
+    /// How to mount the xsfs shares zeroconf finds.
+    pub fn xsfs(&self) -> rpimc_shares::xs::Tools {
+        rpimc_shares::xs::Tools {
+            // Deployed next to rpimc itself.
+            program: std::env::current_exe()
+                .unwrap_or_default()
+                .with_file_name("rpimc-xsfs"),
+            certificates: self
+                .xsfs_certificates
+                .clone()
+                .unwrap_or_else(|| xdg("XDG_CONFIG_HOME", ".config").join("rpimc/xsfs")),
+        }
     }
 }
 
@@ -69,7 +69,8 @@ impl Default for SharesConfig {
             discover: false,
             every_minutes: 5,
             helper: PathBuf::from("/usr/local/libexec/rpimc-mount"),
-            xs_binary: None,
+            xsfs_certificates: None,
+            xs_binary: PathBuf::from("xs"),
             xsync: Vec::new(),
         }
     }
@@ -212,6 +213,9 @@ pub struct ServerConfig {
     pub listen: SocketAddr,
     /// The built UI (`web/dist`).
     pub web_dir: PathBuf,
+    /// Lets other devices on the network browse the library and control
+    /// playback. Off, they reach only the phone page for provider keys.
+    pub lan_control: bool,
 }
 
 impl Default for ServerConfig {
@@ -219,6 +223,7 @@ impl Default for ServerConfig {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], 8787)),
             web_dir: PathBuf::from("web/dist"),
+            lan_control: false,
         }
     }
 }

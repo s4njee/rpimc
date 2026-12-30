@@ -54,12 +54,12 @@ pub fn nfs_path(p: &str) -> Result<&str, String> {
     }
 }
 
-/// A login name an xs advert may give ("sanjee").
-pub fn user(u: &str) -> Result<&str, String> {
-    if u.len() <= 32 && plain(u, false) {
-        Ok(u)
+/// An xsfs export's name ("anime").
+pub fn export(e: &str) -> Result<&str, String> {
+    if e.len() <= 80 && plain(e, false) {
+        Ok(e)
     } else {
-        Err(format!("{u:?} is not a user name"))
+        Err(format!("{e:?} is not an export name"))
     }
 }
 
@@ -142,9 +142,9 @@ mod tests {
         ] {
             assert!(nfs_path(bad).is_err(), "{bad}");
         }
-        assert!(user("sanjee").is_ok());
-        for bad in ["", "-oProxyCommand=x", "a b", "a@b", "a:b", "$(id)"] {
-            assert!(user(bad).is_err(), "{bad}");
+        assert!(export("anime").is_ok());
+        for bad in ["", "-o", "a/b", "..", "a b"] {
+            assert!(export(bad).is_err(), "{bad}");
         }
         assert!(smb_share("TV Shows").is_ok());
         for bad in ["IPC$", "", "a/b", "..", "-o"] {

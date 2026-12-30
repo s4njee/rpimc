@@ -25,6 +25,8 @@ path = next(x.split('=', 1)[1] for x in sys.argv if x.startswith('--input-ipc-se
 with socket.socket(socket.AF_UNIX) as server:
     server.bind(path)
     server.listen()
+    if mode == 'record':
+        (root / 'args').write_text('\n'.join(sys.argv))
     with server.accept()[0] as stream:
         stream.sendall(b'{"event":"file-loaded"}\n')
         if mode == 'crash':
@@ -32,6 +34,9 @@ with socket.socket(socket.AF_UNIX) as server:
                 time.sleep(0.02)
             os.kill(os.getpid(), signal.SIGKILL)
         for line in stream.makefile():
+            if mode == 'record':
+                with (root / 'commands').open('a') as out:
+                    out.write(line)
             if json.loads(line).get('command') == ['quit']:
                 stream.sendall(b'{"event":"end-file","reason":"quit"}\n')
                 break
@@ -177,5 +182,62 @@ async fn playback_failures_release_the_gate_and_keep_the_error_for_a_new_kiosk()
     assert!(player.subscribe().borrow().error.is_none());
     assert!(player.play(item, true, None).await.is_err());
     child_is_gone(root).await;
+    display.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_film_in_parts_resumes_as_one_file_and_the_start_is_used_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let films = root.join("films");
+    fs::create_dir(&films).unwrap();
+    for part in 1..=2 {
+        fs::write(films.join(format!("Example (2026) - cd{part}.mkv")), b"x").unwrap();
+    }
+    let library = Arc::new(Library::open_in_memory(root.join("art")).unwrap());
+    let source = library
+        .sync_sources(&[SourceConfig {
+            name: "Films".into(),
+            path: films,
+            kind: SourceKind::Movies,
+        }])
+        .unwrap()
+        .remove(0);
+    library.scan(&source, |_| {}).unwrap();
+    let item = Item::Movie(library.movies().unwrap()[0].id);
+    let files = library.item_files(item).unwrap();
+    assert_eq!(files.len(), 2);
+    library.set_probe(files[0].id, &Probe::default()).unwrap();
+    library
+        .save_item_progress(item, 4000.0, Some(7000.0))
+        .unwrap();
+    let (display, pending) = Supervisor::prepare(DisplayMode::None, CageConfig::default());
+    let (_ready, rx) = watch::channel(());
+    pending.start(String::new(), rx);
+    let mpv = root.join("mpv");
+    fs::write(&mpv, FAKE_MPV).unwrap();
+    fs::set_permissions(&mpv, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("mode"), "record").unwrap();
+    let config = PlayerConfig {
+        mpv: mpv.to_string_lossy().into_owned(),
+        ..PlayerConfig::default()
+    };
+    let player = Player::new(config, display.clone(), false, library);
+
+    player.play(item, false, None).await.unwrap();
+    let args = fs::read_to_string(root.join("args")).unwrap();
+    assert!(args.contains("\n--start=4000.0\n"), "{args}");
+    assert!(args.contains("\n--merge-files=yes\n"), "{args}");
+    timeout(Duration::from_secs(3), async {
+        while !fs::read_to_string(root.join("commands"))
+            .unwrap_or_default()
+            .contains(r#"["set_property","start","none"]"#)
+        {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the next file must not start at the resume point");
+    player.shutdown().await;
     display.shutdown().await.unwrap();
 }

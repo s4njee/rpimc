@@ -156,7 +156,7 @@ async fn run() -> Result<bool> {
             .await
             .is_err()
     {
-        tracing::warn!("unmounting xs shares took too long");
+        tracing::warn!("unmounting xsfs shares took too long");
     }
     if let Some((stop, task)) = running.xsync.take() {
         let _ = stop.send(());
@@ -262,11 +262,7 @@ async fn start(
         let (stop, stop_rx) = tokio::sync::oneshot::channel();
         let xsync = xsync_task::Task {
             sources: config.shares.xsync.clone(),
-            // These targets are the owner's, reached with their own SSH setup.
-            tools: rpimc_shares::xs::Tools {
-                ssh: None,
-                ..config.shares.xs_tools()
-            },
+            xs: config.shares.xs_binary.clone(),
             helper: config.shares.helper.clone(),
             library: library.clone(),
             rescan: rescan.clone(),
@@ -276,7 +272,7 @@ async fn start(
     let network = config.shares.discover.then(|| {
         Arc::new(rpimc_shares::Network::new(
             config.shares.helper.clone(),
-            config.shares.xs_tools(),
+            config.shares.xsfs(),
         ))
     });
     if let Some(network) = &network {
@@ -317,7 +313,11 @@ async fn start(
         settings: Some(settings),
     };
     let state = AppState::new(host, mode, services);
-    let app = rpimc_server::router(state.clone(), &config.server.web_dir);
+    let app = rpimc_server::router(
+        state.clone(),
+        &config.server.web_dir,
+        config.server.lan_control,
+    );
     info!(listen = %listener.local_addr()?, web = %config.server.web_dir.display(), "serving");
     tokio::spawn(serve(listener, app.clone()));
     if separate_lan {

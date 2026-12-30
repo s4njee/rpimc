@@ -21,7 +21,10 @@ key. Use a fresh card or one you can erase. Connect the TV and turn it on
 before powering up. Leave the Pi booting to the console without auto-login.
 
 Use a trusted LAN. The [sample configuration](packaging/pi/config.toml)
-listens on all interfaces on port 8787 and discovers xs, NFS and SMB shares.
+listens on all interfaces on port 8787 and discovers NFS and SMB shares.
+Other devices reach only the phone page for entering provider keys, with a code
+shown on the TV; keys cross the network unencrypted. `lan_control = true` under
+`[server]` also lets them browse the library and control playback.
 For a local-only setup, set `listen = "127.0.0.1:8787"` under `[server]` and
 `discover = false` under `[shares]` after deployment. This disables phone pairing.
 
@@ -60,7 +63,7 @@ npm --version
 PI="$PI" tools/deploy.sh --install
 ```
 
-The script builds both ARM64 binaries, tests and bundles the UI, then copies
+The script builds the ARM64 binaries, tests and bundles the UI, then copies
 them to `~/rpimc` on the Pi. The [installer](packaging/pi/install.sh) uses
 sudo to install packages, set up seatd and user lingering, enable the boot
 service and install the read-only share mount helper with its sudoers rule.
@@ -135,26 +138,34 @@ The default library and watch history live in `~/.local/share/rpimc/library.db`.
 Keep media outside `~/rpimc/web` and `~/rpimc/packaging/pi`, which deploys mirror
 with deletion.
 
-#### Read shares through xs
+## Read shares through xs
 
-rpimc can read a server's folders through [xsync](https://github.com/s4njee/xsync)
-over SSH. When a folder is offered over xs and NFS, rpimc uses xs and falls
-back to NFS if xs cannot start.
+rpimc can read a server's folders through xsfs, the network filesystem of the
+xs tools, instead of NFS. It finds `xsfs-server` by zeroconf, uses it first, and
+falls back to an NFS export of the same name when xsfs fails. Titles and
+resume points stay the same either way.
 
-1. Install `xs` on the server and the Pi: `xs deploy USER@HOST`, from an xsync
-   checkout. Use the same version on both, because xsync's protocol still changes.
-2. On the Pi, run `~/rpimc/packaging/pi/install.sh`. It makes a key for this
-   and prints the public half.
-3. On the server, as a user who can read the films, name each folder. A folder
-   called `movies`, `tv` or `anime` becomes a library of its own:
+On the server, run `xsfs-server` with one `--export NAME=FOLDER` for each
+folder. Use the NFS export's last folder name as NAME. An export stops at the
+edge of its filesystem, so give each ZFS dataset its own. Announce them:
 
 ```sh
-packaging/server/share-xs.sh --key 'ssh-ed25519 AAAA... rpimc@neo' \
-  /mnt/raid6 /mnt/raid6/movies /mnt/raid6/tv /mnt/raid6/anime
+avahi-publish --service "$(hostname)" _xsfs._tcp 7470 version=1 \
+  export=anime export=movies export=tv addr=192.168.1.175
 ```
 
-The key can only read those folders. The announcement tells the local network
-their paths, the user name and the SSH port. `share-xs.sh --remove` undoes it.
+`addr` is the address the server listens on. It is needed only when the
+server's `.local` name leads to another one.
+
+The Pi needs a certificate signed by the server's CA. Put `ca.pem`,
+`client.pem` and `client.key` in `~/.config/rpimc/xsfs` on the Pi, with the key
+readable by its owner only. Create the key on the Pi, so that it never leaves
+it. The server's certificate must name its `.local` host name. Without these
+files rpimc keeps using NFS and SMB. The journal says `mounted over xsfs`, or
+why it fell back.
+
+xsfs does not show symbolic links, so a film that is only a link in a folder is
+missing there.
 
 ## TV controls
 
@@ -191,7 +202,7 @@ queued titles. The next playback uses the saved audio and HDR preferences.
 | `tools/deploy.sh --no-web` | Updates binaries and packaging, preserves the deployed UI and restarts an enabled service. |
 | `tools/deploy.sh --install` | Also applies package, helper, HDR player and boot service changes. |
 
-These commands use the exported `PI` from step 1. The default is `raspberrypi.local`.
+These commands use the exported `PI` from step 1. The default is `neo.local`.
 To diagnose a blank screen or apply a config change, use SSH.
 
 ```sh
@@ -199,6 +210,24 @@ ssh -t "$PI" 'sudo systemctl status rpimc.service --no-pager'
 ssh -t "$PI" 'sudo journalctl -b -u rpimc.service -n 100 --no-pager'
 ssh -t "$PI" 'sudo systemctl restart rpimc.service'
 ```
+
+### Go back to the previous version
+
+Every deploy first saves the installed version on the Pi, with its settings
+and an archive of the library, and keeps the last five. If an update
+misbehaves, go back to the one before it:
+
+```sh
+ssh -t "$PI" 'rpimc/versions.sh restore'
+```
+
+Sources, manual matches, watched flags and resume times made since the update
+are kept when the older version can read them. Otherwise the library returns
+to the state it had at the update; add `--library` to choose that yourself.
+The version you leave is saved too, so running `restore` again undoes it.
+`rpimc/versions.sh list` shows the saved versions, and `restore NAME` picks
+one. Provider keys stay in `secrets.toml`, untouched, and missing artwork is
+downloaded again.
 
 ### Recover a missing menu
 

@@ -25,8 +25,9 @@ with TemporaryDirectory() as tmp:
     shutil.copytree(ROOT / "packaging/pi", work / "packaging/pi")
     release = work / "target/aarch64-unknown-linux-gnu/release"
     release.mkdir(parents=True)
-    for binary in ("rpimc", "rpimc-mount"):
-        (release / binary).write_text(binary)
+    for binary in ("rpimc", "rpimc-mount", "rpimc-xsfs"):
+        # Stands in for `rpimc backup export ARCHIVE`.
+        script(release / binary, 'echo archive > "$3"')
     script(commands / "cargo", 'test "$*" = "pi --locked"')
     script(work / "tools/web-build.sh", "echo built > web/dist/index.html")
     script(commands / "ssh", """
@@ -85,4 +86,14 @@ with TemporaryDirectory() as tmp:
     assert (home / "actions").read_text().splitlines() == [
         "install", restart, "install", restart, "install --dry-run", restart, restart
     ]
+    versions = sorted((home / "rpimc/versions").iterdir())
+    assert len(versions) == 4, "one for each deploy but the first"
+    assert (versions[-1] / "web/index.html").read_text() == "keep this UI"
+    assert (versions[-1] / "library.tar.gz").is_file()
+    assert not list((home / "rpimc/versions").rglob("secrets.toml"))
+    # A library that can't be saved stops the deploy before it copies anything.
+    script(home / "rpimc/bin/rpimc", "exit 1")
+    deploy("--no-web", expected=1)
+    assert (home / "rpimc/bin/rpimc").read_text().endswith("exit 1\n")
+    assert len(list((home / "rpimc/versions").iterdir())) == 4
     print("Deploy checks passed")

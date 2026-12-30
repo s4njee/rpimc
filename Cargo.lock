@@ -1851,7 +1851,6 @@ dependencies = [
 name = "rpimc-shares"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "serde",
  "tokio",
  "tracing",

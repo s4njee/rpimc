@@ -332,8 +332,8 @@ to run everything on my desktop so that I iterate without the Pi.*
 
 **L1.2 — Network sources (M).** ✅ Complete. *… so that my NAS libraries appear.*
 - [x] NFS and SMB through the kernel clients, mounted by a root helper with an allowlist (Atrium's mount-helper model); xsync via `xs mount`.
-- [x] xs is found by zeroconf (`_xsync-ssh._tcp`, `packaging/server/share-xs.sh`) and preferred; NFS takes over for a folder both offer. A session that ends is mounted again.
-- [ ] xs compared with NFS on neo for streaming, seeking and CPU use. Over a simulated 100 Mbit/s link, xs gave 57 Mbit/s when read in overlapping 128 KB requests (the kernel's usual read-ahead) and 97-100 in 1 MB ones, so the mount helper raises the read-ahead to 4 MB.
+- [x] xsfs is found by zeroconf (`_xsfs._tcp`) and preferred; NFS takes over for a folder of the same name. xsfs.ko is x86-only, so `crates/xsfs` is a FUSE client. A session that ends is mounted again.
+- [ ] xsfs compared with NFS on neo for streaming, seeking and CPU use. Over a simulated 30 Mbit/s link it streamed 29.8 Mbit/s with a median 1 MB seek of 0.67 s.
 - [x] A stale or unreachable mount never hangs a scan or the UI (time-limited stat in a worker).
 
 **L1.3 — Name parsing (M).** ✅ Complete. *… so that files map to the right titles before any scraper runs.*
@@ -965,3 +965,12 @@ freya was on Wi-Fi (28–36 Mbit/s). No decode drops in H.264 8- and 10-bit
 - The TV listed PQ but not BT.2020 (HDMI UHD Color off), and mpv then sent HDR
   frames unmarked. HDR uses the handoff only when the EDID offers both, and is
   tone-mapped to SDR in cage otherwise. 4K tone mapping is still to measure.
+
+Second run, same day: 1080p had no pauses over Wi-Fi with the probes held, and
+10-bit anime started in 2.2–2.6 s. Tone mapping 4K HDR with `gpu-next` dropped
+993 of 1,446 frames at 4K, 301 of 444 at 1080p; `--vo=gpu --profile=fast` at
+1080p dropped none (18 s). So:
+
+- Tone-mapped films use `--vo=gpu --profile=fast` and a 1080p mode.
+- A share's scan fails after 110 s without a new entry, not 110 s in all; it
+  holds while a film plays; and a share that still answers keeps its health.
