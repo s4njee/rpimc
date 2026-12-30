@@ -1,13 +1,15 @@
 //! Route Pi remotes and controllers to either the kiosk or the active player.
 //! Keyboards use Wayland until mpv takes over KMS.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 use std::time::Duration;
 
-use evdev::{AbsoluteAxisCode as Axis, BusType, Device, EventSummary, KeyCode as Key};
-use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use evdev::{
+    AbsoluteAxisCode as Axis, AttributeSetRef, BusType, Device, EventSummary, KeyCode as Key,
+};
+use tokio::sync::{mpsc, watch};
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
@@ -17,14 +19,101 @@ const DIRECTIONS: [&str; 4] = ["UP", "DOWN", "LEFT", "RIGHT"];
 const REPEAT_DELAY: Duration = Duration::from_millis(400);
 const REPEAT_INTERVAL: Duration = Duration::from_millis(110);
 
+/// Who has the gamepads: a program opens them itself while it runs, which an
+/// exclusive grab here would prevent.
+pub(crate) struct Pads {
+    pub wanted: watch::Sender<bool>,
+    /// Follows `wanted` once the grabs are released or allowed again.
+    pub lent: watch::Sender<bool>,
+}
+
+impl Default for Pads {
+    fn default() -> Self {
+        Self {
+            wanted: watch::Sender::new(false),
+            lent: watch::Sender::new(false),
+        }
+    }
+}
+
+const LEAVE_POLL: Duration = Duration::from_millis(250);
+/// Held this long, so a game's own use of these buttons does not leave it.
+const LEAVE_POLLS: u32 = 8;
+
+/// Waits until somebody holds the leave buttons for two seconds. Reads the
+/// key state without a grab, so the program sees every press as well.
+pub(crate) async fn leave_held(enabled: bool) {
+    if !enabled {
+        return std::future::pending().await;
+    }
+    let mut devices = Vec::new();
+    let mut held = 0;
+    let mut poll = tokio::time::interval(LEAVE_POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    for tick in 0_u32.. {
+        poll.tick().await;
+        // Look for new devices as often as the monitor does, but not in the
+        // middle of a press: replacing the list is harmless, opening is slow.
+        if held == 0 && tick.is_multiple_of(LEAVE_POLLS) {
+            devices = evdev::enumerate()
+                .map(|(_, device)| device)
+                .filter(|device| device.supported_keys().is_some_and(leaves))
+                .collect();
+        }
+        let pressed = devices
+            .iter()
+            .any(|device: &Device| device.get_key_state().is_ok_and(|keys| leaves(&keys)));
+        held = if pressed { held + 1 } else { 0 };
+        if held >= LEAVE_POLLS {
+            info!("leave buttons held");
+            return;
+        }
+    }
+}
+
+/// Select + Start on a gamepad, Ctrl+Alt+Shift+Q on a keyboard.
+fn leaves(keys: &AttributeSetRef<Key>) -> bool {
+    let either = |left, right| keys.contains(left) || keys.contains(right);
+    (keys.contains(Key::BTN_SELECT) && keys.contains(Key::BTN_START))
+        || (keys.contains(Key::KEY_Q)
+            && either(Key::KEY_LEFTCTRL, Key::KEY_RIGHTCTRL)
+            && either(Key::KEY_LEFTALT, Key::KEY_RIGHTALT)
+            && either(Key::KEY_LEFTSHIFT, Key::KEY_RIGHTSHIFT))
+}
+
 pub(crate) async fn monitor(player: Weak<Inner>) {
+    let Some((mut wanted, lent)) = player
+        .upgrade()
+        .map(|player| (player.pads.wanted.subscribe(), player.pads.lent.clone()))
+    else {
+        return;
+    };
+    let mut lending = false;
     let mut readers = JoinSet::new();
-    let mut active = HashSet::new();
+    // Each device being read, and the handle that ends its reader.
+    let mut active = HashMap::new();
     let mut reported = HashSet::new();
     let mut scan = tokio::time::interval(Duration::from_secs(2));
     scan.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            Ok(()) = wanted.changed() => {
+                lending = *wanted.borrow_and_update();
+                if lending {
+                    let pads: Vec<_> = active.extract_if(|_, (pad, _)| *pad).collect();
+                    for (_, (_, reader)) in &pads {
+                        let reader: &AbortHandle = reader;
+                        reader.abort();
+                    }
+                    // The grab ends when the reader drops its device.
+                    while !pads.iter().all(|(_, (_, reader))| reader.is_finished()) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                } else {
+                    scan.reset_immediately();
+                }
+                lent.send_replace(lending);
+            }
             _ = scan.tick() => {
                 if player.strong_count() == 0 {
                     return;
@@ -32,7 +121,8 @@ pub(crate) async fn monitor(player: Weak<Inner>) {
                 let mut present = HashSet::new();
                 for (path, mut device) in evdev::enumerate().filter(|(_, device)| is_remote(device)) {
                     present.insert(path.clone());
-                    if active.contains(&path) {
+                    let pad = !is_cec(&device);
+                    if active.contains_key(&path) || (pad && lending) {
                         continue;
                     }
                     // Prevent the same press from also reaching libinput or
@@ -44,16 +134,19 @@ pub(crate) async fn monitor(player: Weak<Inner>) {
                         continue;
                     }
                     info!(device = %path.display(), name = device.name(), "remote connected");
-                    active.insert(path.clone());
                     let player = player.clone();
-                    readers.spawn(async move {
-                        read_device(device, |key| {
-                            let Some(player) = player.upgrade() else { return false };
-                            dispatch(&player, key);
-                            true
-                        }).await;
-                        path
+                    let reader = readers.spawn({
+                        let path = path.clone();
+                        async move {
+                            read_device(device, |key| {
+                                let Some(player) = player.upgrade() else { return false };
+                                dispatch(&player, key);
+                                true
+                            }).await;
+                            path
+                        }
                     });
+                    active.insert(path, (pad, reader));
                 }
                 reported.retain(|path| present.contains(path));
             }
@@ -66,8 +159,12 @@ pub(crate) async fn monitor(player: Weak<Inner>) {
     }
 }
 
-fn is_remote(device: &Device) -> bool {
+fn is_cec(device: &Device) -> bool {
     device.input_id().bus_type() == BusType::BUS_CEC
+}
+
+fn is_remote(device: &Device) -> bool {
+    is_cec(device)
         || device
             .supported_keys()
             .is_some_and(|keys| keys.contains(Key::BTN_SOUTH) || keys.contains(Key::BTN_DPAD_UP))
@@ -238,6 +335,8 @@ fn key_name(code: Key) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use evdev::AttributeSet;
+
     use super::*;
 
     #[test]
@@ -250,6 +349,16 @@ mod tests {
             assert_eq!(key_name(ok), Some("ENTER"));
             assert_eq!(key_name(back), Some("ESC"));
         }
+    }
+
+    #[test]
+    fn leaving_takes_the_whole_combination() {
+        let held = |keys: &[Key]| leaves(&keys.iter().copied().collect::<AttributeSet<Key>>());
+        assert!(held(&[Key::BTN_SELECT, Key::BTN_START]));
+        assert!(!held(&[Key::BTN_START, Key::BTN_SOUTH]));
+        let combo = [Key::KEY_RIGHTCTRL, Key::KEY_LEFTALT, Key::KEY_LEFTSHIFT];
+        assert!(!held(&combo));
+        assert!(held(&[&combo[..], &[Key::KEY_Q]].concat()));
     }
 
     #[test]

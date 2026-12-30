@@ -239,7 +239,7 @@ export function App() {
       if (event.type === 'player') {
         setPlayer(event.status.state === 'idle' ? null : event.status);
         const error = event.status.error;
-        if (error && error !== lastPlaybackError) toast(`Playback failed: ${error}`, 6000);
+        if (error && error !== lastPlaybackError) toast(event.status.item ? `Playback failed: ${error}` : error, 6000);
         lastPlaybackError = error;
       }
     });
@@ -337,9 +337,9 @@ export function App() {
       <Show when={hud()}>{(text) => <div class="hud">{text()}</div>}</Show>
       <Show when={playbackActive()}>
         <div class="now-playing">
-          <div class="eyebrow" role="status">{playbackStarting() ? 'Starting playback…' : player()?.state === 'paused' ? 'Paused' : 'Now playing'}</div>
+          <div class="eyebrow" role="status">{playbackStarting() ? (player() && !player()!.item ? 'Starting…' : 'Starting playback…') : player()?.state === 'paused' ? 'Paused' : player()?.item ? 'Now playing' : 'Running'}</div>
           <Show when={player()?.title}>{(title) => <div class="np-title">{title()}</div>}</Show>
-          <Show when={!playbackStarting() && player()}>
+          <Show when={!playbackStarting() && player()?.item && player()}>
             {(status) => <div class="np-time">
               {playbackTime(status().position_s)}
               {status().duration_s ? ` / ${playbackTime(status().duration_s!)}` : ''}

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use rpimc_display::{CageConfig, DisplayMode, Supervisor};
 use rpimc_library::{Item, Library, Probe, SourceConfig, SourceKind};
-use rpimc_player::{Player, PlayerConfig, PlayerState};
+use rpimc_player::{App, Player, PlayerConfig, PlayerState};
 use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
@@ -178,4 +178,80 @@ async fn playback_failures_release_the_gate_and_keep_the_error_for_a_new_kiosk()
     assert!(player.play(item, true, None).await.is_err());
     child_is_gone(root).await;
     display.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_program_takes_the_gate_and_gives_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let library = Arc::new(Library::open_in_memory(root.join("art")).unwrap());
+    let (display, pending) = Supervisor::prepare(DisplayMode::None, CageConfig::default());
+    let (_ready, rx) = watch::channel(());
+    pending.start(String::new(), rx);
+    let player = Player::new(PlayerConfig::default(), display, false, library);
+    let mut status = player.subscribe();
+    let app = |script: &str| App {
+        name: "Stream".into(),
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        env: vec![("ROOT".into(), root.into())],
+        mode: None,
+    };
+
+    let missing = App {
+        program: root.join("absent").into(),
+        ..app("")
+    };
+    let error = format!("{:#}", player.launch(missing).await.unwrap_err());
+    assert!(error.contains("Stream: starting"), "{error}");
+    assert!(!player.busy());
+
+    // Stop reaches the program first, so it can save, and then its helpers.
+    let saves = r#"trap 'echo saved > "$ROOT/saved"; exit 1' TERM
+        sleep 60 & echo $! > "$ROOT/helper"; wait"#;
+    player.launch(app(saves)).await.unwrap();
+    assert!(player.busy());
+    {
+        let now = player.subscribe();
+        let now = now.borrow();
+        assert_eq!(now.state, PlayerState::Playing);
+        assert_eq!(now.title.as_deref(), Some("Stream"));
+        assert_eq!(now.item, None);
+    }
+    let second = player.launch(app("true")).await.unwrap_err();
+    assert!(second.to_string().contains("already playing"));
+    timeout(Duration::from_secs(3), async {
+        while fs::read_to_string(root.join("helper")).map_or(true, |pid| pid.is_empty()) {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    player.stop().await;
+    let idle = |s: &rpimc_player::PlayerStatus| s.state == PlayerState::Idle;
+    timeout(Duration::from_secs(3), status.wait_for(idle))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.borrow().error.is_none());
+    assert!(root.join("saved").exists());
+    child_is_gone(root).await;
+
+    // Its own exit is a normal end; a failure says why.
+    for (script, error) in [
+        ("exit 0", None),
+        ("echo 'no display' >&2; exit 3", Some("Stream: no display")),
+        ("exit 3", Some("Stream: it stopped unexpectedly")),
+    ] {
+        player.launch(app(script)).await.unwrap();
+        timeout(Duration::from_secs(3), status.wait_for(idle))
+            .await
+            .unwrap()
+            .unwrap();
+        match (error, status.borrow().error.as_deref()) {
+            (None, None) => {}
+            (Some(want), Some(got)) => assert!(got.starts_with(want), "{got}"),
+            (want, got) => panic!("wanted {want:?}, got {got:?}"),
+        }
+    }
 }
