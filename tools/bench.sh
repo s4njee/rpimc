@@ -40,7 +40,9 @@ if ssh "$host" 'systemctl is-active --quiet rpimc.service'; then
   ssh "$host" 'sudo systemctl stop rpimc.service'
 fi
 restore() {
-  ssh "$host" 'pkill -TERM -f "[b]in/rpimc --ui-query" || true'
+  # The service can't take the display or the port until this copy is gone.
+  ssh "$host" 'pkill -TERM -f "[b]in/rpimc --ui-query" || true
+    for _ in $(seq 50); do pgrep -f "[b]in/rpimc --ui-query" >/dev/null || break; sleep 0.2; done'
   [[ $service_was_active == 1 ]] && ssh "$host" 'sudo systemctl start rpimc.service'
   return 0
 }

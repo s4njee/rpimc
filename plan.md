@@ -951,3 +951,17 @@ without a Pi; everything here is still to check on neo.
   (more heat); without it 4K60 films play at 1080p60.
 - Built on the 26 December work, which already kept a dropped Play request
   from leaving the screen black and reads remotes during the handoff.
+
+### First run on neo with freya's shares — 2026-12-30
+
+freya was on Wi-Fi (28–36 Mbit/s). No decode drops in H.264 8- and 10-bit
+1080p (software), HEVC 10-bit 1080p, 4K HEVC SDR and 4K HDR10. Menus at
+1080p60: 60 fps, p99 17.4 ms. From that run:
+
+- Probing 17,621 files took the bandwidth films needed. Probes now stop while
+  anything plays and go on after.
+- A film on a share gets 15 s, not 8, to give its details before it plays
+  without them (wrong refresh rate, software HEVC, no HDR).
+- The TV listed PQ but not BT.2020 (HDMI UHD Color off), and mpv then sent HDR
+  frames unmarked. HDR uses the handoff only when the EDID offers both, and is
+  tone-mapped to SDR in cage otherwise. 4K tone mapping is still to measure.

@@ -298,6 +298,7 @@ async fn start(
         every: Duration::from_secs(config.library.rescan_minutes.max(1) * 60),
         probe_jobs: config.library.probe_jobs.max(1),
         ffprobe: config.player.ffprobe.clone(),
+        playing: player.subscribe(),
         scrape_wake: scrape_wake.clone(),
     }));
 

@@ -177,6 +177,9 @@ const UP_NEXT_S: f64 = 10.0;
 const SHARE_STALL: Duration = Duration::from_secs(15);
 const PLAYER_EXIT: Duration = Duration::from_secs(2);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Without the film's details it plays at the wrong rate, and HEVC in
+/// software, so a slow share gets most of the startup time.
+const SHARE_PROBE: Duration = Duration::from_secs(15);
 const MEDIA_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -577,17 +580,20 @@ impl Player {
         let probe = if shares.is_empty() {
             self.probe(item, &files[0]).await
         } else {
-            tokio::time::timeout(Duration::from_secs(8), self.probe(item, &files[0]))
+            tokio::time::timeout(SHARE_PROBE, self.probe(item, &files[0]))
                 .await
-                .unwrap_or_default()
+                .unwrap_or_else(|_| {
+                    warn!("the share is too slow to read the film's details; playing without them");
+                    None
+                })
         };
-        let route = route::choose(
-            probe.as_ref(),
-            inner.owns_display && inner.config.hdr_enabled && inner.config.hdr.is_some(),
-        )?;
+        let route = route::choose(probe.as_ref(), self.can_handoff())?;
 
         status.route = Some(route);
         inner.status.send_replace(status.clone());
+        if let Some(hdr) = probe.as_ref().and_then(|p| p.video.as_ref()?.hdr.as_ref()) {
+            info!(%hdr, ?route, "HDR film (in_compositor means tone-mapped to SDR)");
+        }
 
         let input_conf = inner.socket.with_extension("input.conf");
         let osd_script = inner.socket.with_extension("lua");
@@ -818,6 +824,17 @@ impl Player {
         format!("{} is unreachable", source.name)
     }
 
+    /// Whether HDR can go to the TV as HDR. Otherwise it is tone-mapped.
+    fn can_handoff(&self) -> bool {
+        let config = &self.inner.config;
+        self.inner.owns_display
+            && config.hdr_enabled
+            && config
+                .hdr
+                .as_ref()
+                .is_some_and(|hdr| rpimc_display::tv_takes_hdr(&hdr.connector).unwrap_or(true))
+    }
+
     async fn probe(&self, item: Item, file: &MovieFile) -> Option<Probe> {
         if let Some(probe) = &file.probe {
             return Some(probe.clone());
@@ -1020,9 +1037,7 @@ async fn next_episode(
     let previous = previous?.clone();
     let modes = modes.to_vec();
     let lib = player.inner.library.clone();
-    let can_handoff = player.inner.owns_display
-        && player.inner.config.hdr_enabled
-        && player.inner.config.hdr.is_some();
+    let can_handoff = player.can_handoff();
     let match_hdr_mode = route == Some(Route::Handoff)
         && player.inner.config.hdr.as_ref().is_some_and(|hdr| {
             hdr.args
