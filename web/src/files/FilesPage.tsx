@@ -168,7 +168,7 @@ export function FilesPage(props: { onPlay: (request: () => Promise<unknown>) => 
     const here = place();
     if (opening()) return 'Opening…';
     if (here) {
-      const top = here.share.protocol === 'nfs' ? here.share.remote : here.share.name;
+      const top = here.share.protocol === 'smb' ? here.share.name : here.share.remote;
       const n = rows().length;
       return `${here.share.server} · ${childPath(top, here.path).replace(/\/$/, '')} · ${n} ${n === 1 ? 'item' : 'items'}`;
     }

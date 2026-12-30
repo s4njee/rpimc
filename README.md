@@ -21,7 +21,7 @@ key. Use a fresh card or one you can erase. Connect the TV and turn it on
 before powering up. Leave the Pi booting to the console without auto-login.
 
 Use a trusted LAN. The [sample configuration](packaging/pi/config.toml)
-listens on all interfaces on port 8787 and discovers NFS and SMB shares.
+listens on all interfaces on port 8787 and discovers xs, NFS and SMB shares.
 For a local-only setup, set `listen = "127.0.0.1:8787"` under `[server]` and
 `discover = false` under `[shares]` after deployment. This disables phone pairing.
 
@@ -134,6 +134,27 @@ The installer should report `nothing to change` on an unchanged Pi. Expect
 The default library and watch history live in `~/.local/share/rpimc/library.db`.
 Keep media outside `~/rpimc/web` and `~/rpimc/packaging/pi`, which deploys mirror
 with deletion.
+
+#### Read shares through xs
+
+rpimc can read a server's folders through [xsync](https://github.com/s4njee/xsync)
+over SSH. When a folder is offered over xs and NFS, rpimc uses xs and falls
+back to NFS if xs cannot start.
+
+1. Install `xs` on the server and the Pi: `xs deploy USER@HOST`, from an xsync
+   checkout. Use the same version on both, because xsync's protocol still changes.
+2. On the Pi, run `~/rpimc/packaging/pi/install.sh`. It makes a key for this
+   and prints the public half.
+3. On the server, as a user who can read the films, name each folder. A folder
+   called `movies`, `tv` or `anime` becomes a library of its own:
+
+```sh
+packaging/server/share-xs.sh --key 'ssh-ed25519 AAAA... rpimc@neo' \
+  /mnt/raid6 /mnt/raid6/movies /mnt/raid6/tv /mnt/raid6/anime
+```
+
+The key can only read those folders. The announcement tells the local network
+their paths, the user name and the SSH port. `share-xs.sh --remove` undoes it.
 
 ## TV controls
 

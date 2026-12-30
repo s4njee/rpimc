@@ -2,6 +2,8 @@
 //!
 //!     rpimc-mount mount nfs <host> <export-path>
 //!     rpimc-mount mount smb <host> <share>
+//!     rpimc-mount mount xs <host> <path> <port>
+//!     rpimc-mount mount xsync <name> <port>
 //!     rpimc-mount unmount <mount-point>
 //!
 //! rpimc runs this through a sudoers rule for this binary alone, so every
@@ -33,10 +35,11 @@ fn main() -> ExitCode {
         match args.as_slice() {
             ["mount", "nfs", host, path] => mount_nfs(host, path),
             ["mount", "smb", host, share] => mount_smb(host, share),
+            ["mount", "xs", host, path, port] => mount_xs(host, path, port),
             ["mount", "xsync", slug, port] => mount_xsync(slug, port),
             ["unmount", target] => unmount(target),
             _ => Err(
-                "usage: rpimc-mount mount nfs|smb <host> <path|share> | mount xsync <name> <port> | unmount <mount-point>"
+                "usage: rpimc-mount mount nfs|smb <host> <path|share> | mount xs <host> <path> <port> | mount xsync <name> <port> | unmount <mount-point>"
                     .into(),
             ),
         }
@@ -53,18 +56,54 @@ fn main() -> ExitCode {
     }
 }
 
+/// A folder found by zeroconf, served on a loopback port by `xs mount
+/// --serve-only`, at the mount point it would have over NFS.
+fn mount_xs(host: &str, path: &str, port: &str) -> Result<String, String> {
+    let host = check::host(host)?;
+    let path = check::nfs_path(path)?;
+    mount_loopback(&check::mount_point(host, last_part(path)), port)
+}
+
 fn mount_xsync(name: &str, port: &str) -> Result<String, String> {
+    let target = format!("{}/xsync/{name}", check::MOUNT_ROOT);
+    mount_loopback(check::our_mount_point(&target)?, port)
+}
+
+fn mount_loopback(target: &str, port: &str) -> Result<String, String> {
     let port = port
         .parse::<u16>()
         .ok()
         .filter(|&port| port >= 1024)
         .ok_or_else(|| "xsync requires an unprivileged loopback port".to_string())?;
-    let target = format!("{}/xsync/{name}", check::MOUNT_ROOT);
-    let target = check::our_mount_point(&target)?;
+    // Every loopback export has the same source, so one already here may be a
+    // dead session's: it has to be unmounted, not reused.
+    if mounted_source(target).is_some() {
+        return Err(format!("{target} is already mounted"));
+    }
     let options = format!(
         "{NFS_OPTIONS},nfsvers=3,tcp,port={port},mountport={port},nolock,noresvport,rsize=1048576,wsize=1048576"
     );
-    run_mount("nfs", &options, "127.0.0.1:/", target)
+    let done = run_mount("nfs", &options, "127.0.0.1:/", target)?;
+    // Best effort: without it the share still works, only slower.
+    if let Err(e) = read_ahead(target) {
+        eprintln!("rpimc-mount: read-ahead of {target}: {e}");
+    }
+    Ok(done)
+}
+
+/// Lets the kernel read 4 MB ahead, so it asks xs for whole megabytes. With
+/// its usual 128 KB, overlapping small requests make xs fetch the same data
+/// twice, which costs a slow link up to half its speed.
+fn read_ahead(target: &str) -> Result<(), String> {
+    let info = std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    let device = info
+        .lines()
+        .map(|l| l.split(' ').collect::<Vec<_>>())
+        .find(|f| f.get(4) == Some(&target))
+        .and_then(|f| f.get(2).copied())
+        .ok_or("not in mountinfo")?;
+    std::fs::write(format!("/sys/class/bdi/{device}/read_ahead_kb"), "4096")
+        .map_err(|e| e.to_string())
 }
 
 /// The source mounted at `target`, if anything is (from mountinfo).
@@ -124,19 +163,22 @@ fn ensure_mount_directory(target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The name a path goes by, as `rpimc_shares::Share` has it.
+fn last_part(path: &str) -> &str {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
+}
+
 fn mount_nfs(host: &str, path: &str) -> Result<String, String> {
     let host = check::host(host)?;
     let path = check::nfs_path(path)?;
-    let name = path
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or(path);
     run_mount(
         "nfs",
         NFS_OPTIONS,
         &format!("{host}:{path}"),
-        &check::mount_point(host, name),
+        &check::mount_point(host, last_part(path)),
     )
 }
 

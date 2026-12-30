@@ -2,14 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use rpimc_library::{Library, is_mount_point};
 use rpimc_shares::check;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use rpimc_shares::xs::{self, Tools};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
@@ -18,7 +17,7 @@ use crate::config::XsyncSource;
 
 pub struct Task {
     pub sources: Vec<XsyncSource>,
-    pub xs: PathBuf,
+    pub tools: Tools,
     pub helper: PathBuf,
     pub library: Arc<Library>,
     pub rescan: mpsc::Sender<()>,
@@ -40,14 +39,9 @@ impl Task {
                 () = tokio::time::sleep(Duration::from_secs(10)) => {}
             }
         }
-        for (name, mut child) in servers {
+        for (name, child) in servers {
             let _ = self.unmount(&mountpoint(&name)).await;
-            if tokio::time::timeout(STOP_TIMEOUT, child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
-            }
+            xs::stop(child).await;
         }
     }
 
@@ -100,36 +94,20 @@ impl Task {
             self.unmount(path).await?;
         }
 
-        let mut command = Command::new(&self.xs);
-        command.args(["mount", "--read-only"]).kill_on_drop(true);
         if cfg!(target_os = "linux") {
-            command
-                .args(["--serve-only", &source.target])
-                // xs ends serve-only mode on stdin EOF. systemd supplies
-                // /dev/null by default, so hold the child's stdin open.
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped());
-            let mut child = command.spawn().context("starting xs mount")?;
-            let stdout = child.stdout.take().context("xs mount stdout unavailable")?;
-            let mut lines = BufReader::new(stdout).lines();
-            let port = tokio::time::timeout(START_TIMEOUT, async {
-                while let Some(line) = lines.next_line().await? {
-                    if let Some(port) = serve_port(&line) {
-                        return Ok(port);
-                    }
-                }
-                anyhow::bail!("xs mount stopped before reporting its loopback port")
-            })
-            .await??;
-            let port = port.to_string();
-            self.run_helper(&["mount", "xsync", slug, &port], START_TIMEOUT)
+            let (child, port) = self
+                .tools
+                .serve(&source.target, 22)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            self.run_helper(&["mount", "xsync", slug, &port.to_string()], START_TIMEOUT)
                 .await?;
-            // Drain later logs so the long-lived child never blocks on stdout.
-            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
             Ok(child)
         } else if cfg!(target_os = "macos") {
             tokio::fs::create_dir_all(path).await?;
-            let mut child = command
+            let mut child = Command::new(&self.tools.xs)
+                .args(["mount", "--read-only"])
+                .kill_on_drop(true)
                 .arg(&source.target)
                 .arg(path)
                 .spawn()
@@ -156,7 +134,7 @@ impl Task {
         } else {
             let status = tokio::time::timeout(
                 STOP_TIMEOUT,
-                Command::new(&self.xs)
+                Command::new(&self.tools.xs)
                     .args(["unmount", path])
                     .kill_on_drop(true)
                     .status(),
@@ -205,12 +183,4 @@ async fn mount_is_ready(path: &Path) -> bool {
         .await,
         Ok(Ok(true))
     )
-}
-
-fn serve_port(line: &str) -> Option<u16> {
-    let (_, json) = line.split_at(line.find('{')?);
-    serde_json::from_str::<serde_json::Value>(json).ok()?["port"]
-        .as_u64()
-        .and_then(|port| u16::try_from(port).ok())
-        .filter(|&port| port >= 1024)
 }

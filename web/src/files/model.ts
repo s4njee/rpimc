@@ -46,7 +46,7 @@ export function shareRow(s: ShareEntry): Row {
   return {
     key: s.id,
     icon: 'share',
-    title: s.protocol === 'nfs' ? s.remote : s.name,
+    title: s.protocol === 'smb' ? s.name : s.remote,
     meta: `${s.server} · ${s.protocol.toUpperCase()}`,
     action: 'Open',
     watched: false,

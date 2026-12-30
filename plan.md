@@ -332,6 +332,8 @@ to run everything on my desktop so that I iterate without the Pi.*
 
 **L1.2 — Network sources (M).** ✅ Complete. *… so that my NAS libraries appear.*
 - [x] NFS and SMB through the kernel clients, mounted by a root helper with an allowlist (Atrium's mount-helper model); xsync via `xs mount`.
+- [x] xs is found by zeroconf (`_xsync-ssh._tcp`, `packaging/server/share-xs.sh`) and preferred; NFS takes over for a folder both offer. A session that ends is mounted again.
+- [ ] xs compared with NFS on neo for streaming, seeking and CPU use. Over a simulated 100 Mbit/s link, xs gave 57 Mbit/s when read in overlapping 128 KB requests (the kernel's usual read-ahead) and 97-100 in 1 MB ones, so the mount helper raises the read-ahead to 4 MB.
 - [x] A stale or unreachable mount never hangs a scan or the UI (time-limited stat in a worker).
 
 **L1.3 — Name parsing (M).** ✅ Complete. *… so that files map to the right titles before any scraper runs.*

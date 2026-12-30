@@ -54,6 +54,15 @@ pub fn nfs_path(p: &str) -> Result<&str, String> {
     }
 }
 
+/// A login name an xs advert may give ("sanjee").
+pub fn user(u: &str) -> Result<&str, String> {
+    if u.len() <= 32 && plain(u, false) {
+        Ok(u)
+    } else {
+        Err(format!("{u:?} is not a user name"))
+    }
+}
+
 /// A visible SMB share name ("tmp", "Films"); hidden `$` shares are refused.
 pub fn smb_share(s: &str) -> Result<&str, String> {
     if s.len() <= 80 && plain(s, true) && !s.ends_with('$') {
@@ -132,6 +141,10 @@ mod tests {
             "/mnt//x",
         ] {
             assert!(nfs_path(bad).is_err(), "{bad}");
+        }
+        assert!(user("sanjee").is_ok());
+        for bad in ["", "-oProxyCommand=x", "a b", "a@b", "a:b", "$(id)"] {
+            assert!(user(bad).is_err(), "{bad}");
         }
         assert!(smb_share("TV Shows").is_ok());
         for bad in ["IPC$", "", "a/b", "..", "-o"] {

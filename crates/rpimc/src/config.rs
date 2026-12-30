@@ -6,6 +6,7 @@ use rpimc_display::{CageConfig, DisplayMode};
 use rpimc_library::SourceConfig;
 use rpimc_player::PlayerConfig;
 use rpimc_scrape::anilist::TitleLanguage;
+use rpimc_shares::xs::{self, Tools};
 use serde::Deserialize;
 
 /// `~/.config/rpimc/config.toml`. Every key has a default, so the file is
@@ -25,12 +26,14 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SharesConfig {
-    /// Find NFS/SMB servers by zeroconf and mount their library shares.
+    /// Find xs, NFS and SMB servers by zeroconf and mount their library shares.
     pub discover: bool,
     pub every_minutes: u64,
     /// The root mount helper, run through `sudo -n`.
     pub helper: PathBuf,
-    pub xs_binary: PathBuf,
+    /// xsync's `xs`. Unset: `~/.local/bin/xs`, where `xs deploy` puts it,
+    /// else the one on the PATH.
+    pub xs_binary: Option<PathBuf>,
     pub xsync: Vec<XsyncSource>,
 }
 
@@ -42,13 +45,31 @@ pub struct XsyncSource {
     pub kind: rpimc_library::SourceKind,
 }
 
+impl SharesConfig {
+    /// How to run xs for the shares zeroconf finds.
+    pub fn xs_tools(&self) -> Tools {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let xs = self
+            .xs_binary
+            .clone()
+            .or_else(|| xs::installed(home.as_deref()?))
+            .unwrap_or_else(|| PathBuf::from("xs"));
+        // Deployed next to rpimc's own `bin` (tools/deploy.sh).
+        let ssh = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.parent()?.join("packaging/pi/xs-ssh")))
+            .filter(|p| p.is_file());
+        Tools { xs, ssh }
+    }
+}
+
 impl Default for SharesConfig {
     fn default() -> Self {
         Self {
             discover: false,
             every_minutes: 5,
             helper: PathBuf::from("/usr/local/libexec/rpimc-mount"),
-            xs_binary: PathBuf::from("xs"),
+            xs_binary: None,
             xsync: Vec::new(),
         }
     }

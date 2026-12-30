@@ -15,6 +15,7 @@
 #     PipeWire and cage's runtime dir exist with nobody logged in
 #   - CMA raised to 512 MB in config.txt (a 4K compositor runs out at 64)
 #   - the HDR player (mpv + Atrium's overlay-hdr.patch) in /opt/rpimc-mpv
+#   - a key for reading shares through xs (packaging/server/share-xs.sh)
 #   - NFS/SMB clients and the share mount helper, with a sudoers rule for
 #     that one binary (plan.md L1.2)
 #   - /etc/systemd/system/rpimc.service, enabled at boot
@@ -29,7 +30,7 @@ for arg in "$@"; do
     --dry-run) dry=1 ;;
     --no-mpv) mpv=0 ;;
     --no-service) service=0 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "install.sh: unknown argument $arg" >&2; exit 2 ;;
   esac
 done
@@ -72,7 +73,7 @@ home=$HOME
 
 log "packages"
 packages=(ca-certificates cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse
-  nfs-common cifs-utils smbclient avahi-utils)
+  nfs-common openssh-client cifs-utils smbclient avahi-utils)
 missing=()
 for p in "${packages[@]}"; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")
@@ -115,6 +116,16 @@ if [[ $mpv == 1 ]]; then
     fi
   fi
 fi
+
+log "key for xs shares"
+xs_key=$home/.ssh/rpimc_xs
+if [[ ! -f $xs_key ]]; then
+  change "make $xs_key" sh -c "mkdir -p -m 700 '$home/.ssh' && ssh-keygen -q -t ed25519 -N '' -C 'rpimc@$(hostname)' -f '$xs_key'"
+fi
+if [[ -f $xs_key.pub ]]; then
+  echo "   for packaging/server/share-xs.sh --key: $(cat "$xs_key.pub")"
+fi
+[[ -x $home/.local/bin/xs ]] || echo "   no xs in ~/.local/bin: shares use NFS and SMB (install it with \`xs deploy\` from an xsync checkout)"
 
 log "share mount helper"
 helper_src="$home/rpimc/bin/rpimc-mount"

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Installed by share-xs.sh as ~/.local/libexec/rpimc-xs-gate, and run by sshd in
+# place of whatever a login with rpimc's key asks for:
+#   rpimc-xs-gate XS FOLDER...
+# xs on the Pi asks for `... 'xs' '--server' '/a/folder'`. Only a folder that is
+# on the list is served, and only for reading.
+xs=$1
+shift
+for folder do
+  case ${SSH_ORIGINAL_COMMAND-} in
+    *" 'xs' '--server' '$folder'") exec "$xs" --server --read-only "$folder" ;;
+  esac
+done
+echo "rpimc-xs-gate: this key can only read the folders shared with rpimc" >&2
+exit 1
