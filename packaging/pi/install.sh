@@ -71,7 +71,7 @@ uid=$(id -u)
 home=$HOME
 
 log "packages"
-packages=(cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse
+packages=(ca-certificates cage seatd chromium mpv ffmpeg wlr-randr pipewire wireplumber pipewire-pulse
   nfs-common cifs-utils smbclient avahi-utils)
 missing=()
 for p in "${packages[@]}"; do

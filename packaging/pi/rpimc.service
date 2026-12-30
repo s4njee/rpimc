@@ -1,12 +1,12 @@
 # rpimc: starts at boot without a login and owns the display.
-# tools/deploy.sh fills @USER@, @UID@ and @HOME@ and installs this as
+# install.sh fills @USER@, @UID@ and @HOME@ and installs this as
 # /etc/systemd/system/rpimc.service.
 
 [Unit]
 Description=rpimc media center
-Wants=network-online.target
-After=network-online.target seatd.service
-Requires=seatd.service
+# Local playback works offline. Share discovery retries in the background.
+After=network.target seatd.service user@@UID@.service
+Requires=seatd.service user@@UID@.service
 
 [Service]
 User=@USER@

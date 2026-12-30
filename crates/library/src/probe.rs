@@ -29,7 +29,8 @@ pub struct VideoStream {
     pub fps_num: u32,
     pub fps_den: u32,
     pub bit_depth: u8,
-    /// "hdr10", "hlg" or "dv5"/"dv8"…; None for SDR.
+    /// "hdr10", "hlg" or a Dolby Vision profile. "dv8" has an HDR10 base,
+    /// "dv8.2" an SDR base and "dv8.4" an HLG base. None for plain SDR.
     pub hdr: Option<String>,
 }
 
@@ -96,13 +97,15 @@ pub async fn probe(ffprobe: &str, path: &Path) -> Result<Probe> {
 }
 
 async fn run(ffprobe: &str, args: &[&str], path: &Path) -> Result<Value> {
-    let out = Command::new(ffprobe)
+    let command = Command::new(ffprobe)
         .args(["-v", "error", "-print_format", "json"])
         .args(args)
         .arg(path)
         .kill_on_drop(true)
-        .output()
+        .output();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(25), command)
         .await
+        .context("ffprobe timed out")?
         .with_context(|| format!("running {ffprobe}"))?;
     if !out.status.success() {
         bail!(
@@ -122,17 +125,30 @@ fn hdr_from_transfer(transfer: Option<&str>) -> Option<String> {
     }
 }
 
-fn dv_profile(side_data: Option<&Value>) -> Option<String> {
-    side_data?.as_array()?.iter().find_map(|s| {
-        (s["side_data_type"] == "DOVI configuration record")
-            .then(|| format!("dv{}", s["dv_profile"].as_u64().unwrap_or(0)))
-    })
+fn hdr_from_stream(stream: &Value) -> Option<String> {
+    let transfer = stream["color_transfer"].as_str();
+    let dovi = stream["side_data_list"].as_array().and_then(|entries| {
+        entries
+            .iter()
+            .find(|entry| entry["side_data_type"] == "DOVI configuration record")
+    });
+    match dovi.and_then(|entry| entry["dv_profile"].as_u64()) {
+        Some(8) => {
+            let compatibility =
+                dovi.and_then(|entry| entry["dv_bl_signal_compatibility_id"].as_u64());
+            Some(match (compatibility, transfer) {
+                (Some(2), _) | (None, Some("bt709")) => "dv8.2".into(),
+                (Some(4), _) | (None, Some("arib-std-b67")) => "dv8.4".into(),
+                _ => "dv8".into(),
+            })
+        }
+        Some(profile) => Some(format!("dv{profile}")),
+        None => hdr_from_transfer(transfer),
+    }
 }
 
 fn frame_hdr(frames: &Value) -> Option<String> {
-    let frame = frames["frames"].get(0)?;
-    dv_profile(frame.get("side_data_list"))
-        .or_else(|| hdr_from_transfer(frame["color_transfer"].as_str()))
+    hdr_from_stream(frames["frames"].get(0)?)
 }
 
 fn rate(text: Option<&str>) -> (u32, u32) {
@@ -193,8 +209,7 @@ pub fn parse(json: &Value) -> Result<Probe> {
                     fps_num,
                     fps_den,
                     bit_depth: bit_depth(s),
-                    hdr: dv_profile(s.get("side_data_list"))
-                        .or_else(|| hdr_from_transfer(s["color_transfer"].as_str())),
+                    hdr: hdr_from_stream(s),
                 });
             }
             Some("audio") => probe.audio.push(AudioStream {
@@ -266,5 +281,20 @@ mod tests {
             hdr_from_transfer(Some("arib-std-b67")).as_deref(),
             Some("hlg")
         );
+    }
+
+    #[test]
+    fn dolby_vision_profile_eight_uses_the_advertised_base_layer() {
+        for (compatibility, expected) in [(1, "dv8"), (2, "dv8.2"), (4, "dv8.4")] {
+            let stream = serde_json::json!({
+                "color_transfer": "smpte2084",
+                "side_data_list": [{
+                    "side_data_type": "DOVI configuration record",
+                    "dv_profile": 8,
+                    "dv_bl_signal_compatibility_id": compatibility,
+                }],
+            });
+            assert_eq!(hdr_from_stream(&stream).as_deref(), Some(expected));
+        }
     }
 }

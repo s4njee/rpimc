@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
-import { api, subscribe } from '../api/client';
+import { ApiError, api, subscribe } from '../api/client';
 import type { MovieDetail } from '../api/generated/MovieDetail';
 import { nav, onBack, pushTrap, toast } from '../ui';
 import { FixMatchDialog } from './FixMatchDialog';
@@ -13,20 +13,36 @@ const MIN_RESUME_S = 30;
  * title, metadata, ratings, plot, credits, and what can be done with it.
  * The whole page is one focus region so D-pad moves stay on it.
  */
-export function MovieDetailPage(props: { id: number; onClose: () => void; onMoved: (id: number) => void }) {
+export function MovieDetailPage(props: { id: number; onPlay: (fromStart: boolean, fileId: number | null) => void; fixMatch?: boolean; onClose: () => void; onMoved: (id: number) => void }) {
   const [detail, setDetail] = createSignal<MovieDetail | null>(null);
   const [fileId, setFileId] = createSignal<number | null>(null);
-  const [fixing, setFixing] = createSignal(false);
+  const [fixing, setFixing] = createSignal(!!props.fixMatch);
+  const [loadError, setLoadError] = createSignal(false);
   let page!: HTMLDivElement;
+  let fixMatchButton!: HTMLButtonElement;
+  let request = 0;
 
-  async function load(focus: boolean) {
+  async function load() {
+    const id = ++request;
     try {
       const d = await api.movie(props.id);
+      if (id !== request) return;
+      const first = detail() === null;
+      const previous = nav.current;
+      const onPage = previous && page.contains(previous);
+      const version = previous?.dataset.version;
       setDetail(d);
-      if (focus) queueMicrotask(() => nav.focus(page.querySelector<HTMLElement>('.button')));
-    } catch {
-      // Merged into another film or gone: back to the grid.
-      props.onClose();
+      if (fileId() !== null && !d.files.some((file) => file.id === fileId())) setFileId(null);
+      setLoadError(false);
+      if (!fixing() && (first || onPage && !nav.available(previous))) queueMicrotask(() => {
+        if (!page.isConnected || nav.current !== previous && nav.available(nav.current)) return;
+        const versions = Array.from(page.querySelectorAll<HTMLElement>('[data-version]'));
+        nav.focus(versions.find((el) => el.dataset.version === version) ?? page.querySelector<HTMLElement>('.button.primary'));
+      });
+    } catch (error) {
+      if (id !== request) return;
+      if (error instanceof ApiError && error.status === 404) props.onClose();
+      else setLoadError(true);
     }
   }
 
@@ -35,25 +51,27 @@ export function MovieDetailPage(props: { id: number; onClose: () => void; onMove
     const files = detail()?.files ?? [];
     return files.filter((f) => f.part <= 1);
   });
+  const playbackNote = () => {
+    const video = (versions().find((file) => file.id === fileId()) ?? versions()[0])?.probe?.video;
+    if (!video) return null;
+    if (video.hdr === 'hlg' || video.hdr === 'dv8.4') return 'HLG plays with SDR tone mapping.';
+    if (video.hdr === 'dv5') return 'Dolby Vision Profile 5 requires a Dolby Vision playback path.';
+    if ((video.height > 1080 && video.codec === 'h264') || (video.height >= 2000 && ['vp9', 'av1'].includes(video.codec))) {
+      return 'Software decoding on Pi 5 may drop frames at this resolution.';
+    }
+    return null;
+  };
 
   const resumeAt = () => {
     const p = detail()?.playstate;
     return p && !p.watched && p.position_s >= MIN_RESUME_S ? p.position_s : null;
   };
 
-  async function play(fromStart: boolean) {
-    try {
-      await api.play(props.id, fromStart, fileId());
-    } catch (e) {
-      toast(`Can't play: ${(e as Error).message}`, 6000);
-    }
-  }
-
   async function toggleWatched() {
     const d = detail();
     if (!d) return;
     await api.setWatched(props.id, !d.card.watched);
-    await load(false);
+    await load();
   }
 
   async function refresh() {
@@ -63,14 +81,14 @@ export function MovieDetailPage(props: { id: number; onClose: () => void; onMove
 
   onMount(() => {
     const popTrap = pushTrap('detail');
-    void load(true);
+    void load();
     let timer = 0;
     const unsubscribe = subscribe((e) => {
       if (e.type === 'library') {
         clearTimeout(timer);
-        timer = window.setTimeout(() => load(false), 400);
+        timer = window.setTimeout(load, 400);
       }
-    });
+    }, load);
     const stopBack = onBack(() => {
       if (fixing()) return false;
       props.onClose();
@@ -81,12 +99,20 @@ export function MovieDetailPage(props: { id: number; onClose: () => void; onMove
       unsubscribe();
       stopBack();
       clearTimeout(timer);
+      request++;
     });
   });
 
   return (
     <div class="detail" data-region="detail" ref={page}>
-      <Show when={detail()}>
+      <Show when={detail()} fallback={
+        <Show when={loadError()}>
+          <div class="detail-body">
+            <p>Couldn’t load the film.</p>
+            <button type="button" class="button" data-focusable onClick={() => void load()} on:activate={() => void load()}>Retry</button>
+          </div>
+        </Show>
+      }>
         {(d) => (
           <>
             <Show when={d().has_backdrop}>
@@ -109,6 +135,8 @@ export function MovieDetailPage(props: { id: number; onClose: () => void; onMove
                   <span class="pill warn">Not matched</span>
                 </Show>
               </div>
+
+              <Show when={playbackNote()}>{(note) => <p class="playback-note">{note()}</p>}</Show>
 
               <Show when={d().ratings.length > 0}>
                 <div class="detail-ratings">
@@ -138,17 +166,17 @@ export function MovieDetailPage(props: { id: number; onClose: () => void; onMove
                 <Show
                   when={resumeAt()}
                   fallback={
-                    <button class="button primary" data-focusable on:activate={() => void play(true)}>
+                    <button class="button primary" data-focusable data-action="Play" on:activate={() => props.onPlay(true, fileId())}>
                       Play
                     </button>
                   }
                 >
                   {(at) => (
                     <>
-                      <button class="button primary" data-focusable on:activate={() => void play(false)}>
+                      <button class="button primary" data-focusable data-action="Resume" on:activate={() => props.onPlay(false, fileId())}>
                         Resume from {clock(at())}
                       </button>
-                      <button class="button" data-focusable on:activate={() => void play(true)}>
+                      <button class="button" data-focusable data-action="Start over" on:activate={() => props.onPlay(true, fileId())}>
                         Start over
                       </button>
                     </>
@@ -157,7 +185,7 @@ export function MovieDetailPage(props: { id: number; onClose: () => void; onMove
                 <button class="button" data-focusable on:activate={() => void toggleWatched()}>
                   {d().card.watched ? 'Mark unwatched' : 'Mark watched'}
                 </button>
-                <button class="button" data-focusable on:activate={() => setFixing(true)}>
+                <button class="button" data-focusable ref={fixMatchButton} on:activate={() => setFixing(true)}>
                   Fix match
                 </button>
                 <button class="button" data-focusable on:activate={() => void refresh()}>
@@ -174,6 +202,7 @@ export function MovieDetailPage(props: { id: number; onClose: () => void; onMove
                         class="chip"
                         classList={{ active: fileId() === f.id || (fileId() === null && i() === 0) }}
                         data-focusable
+                        data-version={f.id}
                         on:activate={() => setFileId(f.id)}
                       >
                         {versionLabel(f)}
@@ -201,7 +230,10 @@ export function MovieDetailPage(props: { id: number; onClose: () => void; onMove
                 onClose={(movedTo) => {
                   setFixing(false);
                   if (movedTo !== null && movedTo !== props.id) props.onMoved(movedTo);
-                  else void load(true);
+                  else {
+                    nav.focus(fixMatchButton);
+                    if (movedTo !== null) void load();
+                  }
                 }}
               />
             </Show>

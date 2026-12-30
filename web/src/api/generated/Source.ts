@@ -6,4 +6,4 @@ export type Source = { id: number, name: string, path: string, kind: SourceKind,
  * "config" (config.toml) or "zeroconf" (a share found on the network,
  * mounted by rpimc: scanned only while actually mounted).
  */
-origin: string, };
+origin: string, managed: boolean, health: string, };

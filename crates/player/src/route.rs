@@ -14,9 +14,8 @@ pub enum Route {
     Handoff,
 }
 
-/// HDR goes through the handoff when one is configured; everything else
-/// plays in the compositor. Without a handoff, HDR still plays in the
-/// compositor (washed out, but watchable) rather than not at all.
+/// PQ goes through the handoff when one is configured. HLG uses the
+/// compositor's tone mapping, and profile 8.2 has an SDR base layer.
 pub fn choose(probe: Option<&Probe>, handoff_available: bool) -> Result<Route> {
     let hdr = probe
         .and_then(|p| p.video.as_ref())
@@ -24,6 +23,7 @@ pub fn choose(probe: Option<&Probe>, handoff_available: bool) -> Result<Route> {
     match hdr {
         // Profile 5 has no HDR10 base layer: no Pi path shows it correctly.
         Some("dv5") => bail!("Dolby Vision profile 5 can't be shown correctly on this TV path"),
+        Some("hlg" | "dv8.2" | "dv8.4") => Ok(Route::InCompositor),
         Some(_) if handoff_available => Ok(Route::Handoff),
         _ => Ok(Route::InCompositor),
     }
@@ -63,6 +63,12 @@ mod tests {
             Route::InCompositor
         );
         assert!(choose(Some(&with_hdr(Some("dv5"))), true).is_err());
+        for hdr in ["hlg", "dv8.2", "dv8.4"] {
+            assert_eq!(
+                choose(Some(&with_hdr(Some(hdr))), true).unwrap(),
+                Route::InCompositor
+            );
+        }
         assert_eq!(choose(None, true).unwrap(), Route::InCompositor);
     }
 }

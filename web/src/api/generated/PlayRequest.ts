@@ -8,4 +8,4 @@ from_start: boolean,
 /**
  * A specific version; the best one when absent.
  */
-file_id: number | null, };
+file_id: number | null, accent?: string, };

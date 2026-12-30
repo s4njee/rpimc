@@ -30,6 +30,16 @@ pub struct SharesConfig {
     pub every_minutes: u64,
     /// The root mount helper, run through `sudo -n`.
     pub helper: PathBuf,
+    pub xs_binary: PathBuf,
+    pub xsync: Vec<XsyncSource>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XsyncSource {
+    pub name: String,
+    pub target: String,
+    pub kind: rpimc_library::SourceKind,
 }
 
 impl Default for SharesConfig {
@@ -38,6 +48,8 @@ impl Default for SharesConfig {
             discover: false,
             every_minutes: 5,
             helper: PathBuf::from("/usr/local/libexec/rpimc-mount"),
+            xs_binary: PathBuf::from("xs"),
+            xsync: Vec::new(),
         }
     }
 }
@@ -52,6 +64,9 @@ pub struct ScrapeConfig {
     /// Anime titles: "english", "romaji" or "native"; each falls back to
     /// the others. Unset: English for an English `language`, else romaji.
     pub anime_titles: Option<TitleLanguage>,
+    pub tmdb_requests_per_second: u32,
+    pub anilist_interval_ms: u64,
+    pub omdb_daily_requests: u32,
 }
 
 impl ScrapeConfig {
@@ -71,6 +86,9 @@ impl Default for ScrapeConfig {
             language: "en-US".into(),
             region: "US".into(),
             anime_titles: None,
+            tmdb_requests_per_second: 20,
+            anilist_interval_ms: 2500,
+            omdb_daily_requests: 1000,
         }
     }
 }
@@ -95,11 +113,15 @@ impl std::fmt::Debug for Secrets {
 }
 
 impl Secrets {
+    pub(crate) fn path() -> PathBuf {
+        xdg("XDG_CONFIG_HOME", ".config").join("rpimc/secrets.toml")
+    }
+
     /// Loads the secrets file beside the config, if there is one. Warns
     /// when others can read it; never prints a key.
     pub fn load() -> Result<Self> {
         use std::os::unix::fs::PermissionsExt;
-        let path = xdg("XDG_CONFIG_HOME", ".config").join("rpimc/secrets.toml");
+        let path = Self::path();
         let Ok(meta) = std::fs::metadata(&path) else {
             return Ok(Self::default());
         };
@@ -108,8 +130,7 @@ impl Secrets {
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        let secrets: Self =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let secrets: Self = parse_settings(&path, &text)?;
         Ok(Self {
             tmdb: secrets.tmdb.filter(|k| !k.trim().is_empty()),
             omdb: secrets.omdb.filter(|k| !k.trim().is_empty()),
@@ -200,11 +221,28 @@ impl Config {
         };
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        parse_settings(&path, &text)
     }
 }
 
-fn default_path() -> Option<PathBuf> {
+// A TOML error can include the input line and even the offending value in
+// its message. Keep both out of stderr (the service journal), including
+// when a key has accidentally been pasted into config.toml.
+fn parse_settings<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> Result<T> {
+    toml::from_str(text).map_err(|error| {
+        let location = error.span().map_or_else(String::new, |span| {
+            let before = &text.as_bytes()[..span.start.min(text.len())];
+            let line = 1 + before.iter().filter(|&&b| b == b'\n').count();
+            format!(" at line {line}")
+        });
+        anyhow::anyhow!(
+            "Invalid TOML or setting in {}{location}. Correct the file and restart rpimc (sudo systemctl restart rpimc.service on the Pi).",
+            path.display()
+        )
+    })
+}
+
+pub(crate) fn default_path() -> Option<PathBuf> {
     Some(xdg("XDG_CONFIG_HOME", ".config").join("rpimc/config.toml"))
 }
 

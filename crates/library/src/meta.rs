@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::names::sort_title;
@@ -63,7 +63,7 @@ pub enum ArtKind {
     Logo,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
 #[ts(export)]
 pub struct CastEntry {
     pub name: String,
@@ -136,9 +136,35 @@ fn json_list(v: &[String]) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
 }
 
-fn list_of(text: Option<String>) -> Vec<String> {
+pub(crate) fn list_of(text: Option<String>) -> Vec<String> {
     text.and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
+}
+
+fn reserve_omdb_request(conn: &Connection, limit: u32, now: i64) -> Result<Option<u64>> {
+    const DAY_S: i64 = 24 * 3600;
+    let day = now.div_euclid(DAY_S);
+    let used: Option<String> = conn
+        .query_row(
+            "SELECT value FROM kv WHERE key = 'omdb_daily_usage'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let used = used
+        .as_deref()
+        .and_then(|s| s.split_once(':'))
+        .filter(|(date, _)| date.parse::<i64>() == Ok(day))
+        .and_then(|(_, count)| count.parse::<u32>().ok())
+        .unwrap_or(0);
+    if used >= limit {
+        return Ok(Some((DAY_S - now.rem_euclid(DAY_S)) as u64));
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO kv (key, value) VALUES ('omdb_daily_usage', ?1)",
+        [format!("{day}:{}", used + 1)],
+    )?;
+    Ok(None)
 }
 
 fn locked_of(tx: &Connection, movie_id: i64) -> Result<BTreeSet<String>> {
@@ -184,6 +210,11 @@ fn merge(tx: &Transaction<'_>, from: i64, into: i64) -> Result<()> {
 }
 
 impl Library {
+    /// Reserves an OMDb request before sending it. Count attempts so quota
+    /// survives a crash or a request whose reply is lost.
+    pub fn reserve_omdb_request(&self, limit: u32) -> Result<Option<u64>> {
+        reserve_omdb_request(&self.db.lock(), limit, now())
+    }
     /// Writes metadata for a film and returns the id it now lives under: a
     /// TMDB id another film already has merges this one into that film.
     pub fn apply_metadata(
@@ -476,7 +507,7 @@ impl Library {
     /// curated folder never triggers a download.
     pub fn missing_art(&self, movie_id: i64) -> Result<MissingArt> {
         Ok(self.db.lock().query_row(
-            "SELECT COALESCE(poster, provider_poster) IS NULL, COALESCE(fanart, provider_backdrop) IS NULL, logo IS NULL
+            "SELECT COALESCE(poster, provider_poster) IS NULL, COALESCE(fanart, provider_backdrop) IS NULL, COALESCE(local_logo, logo) IS NULL
              FROM movie WHERE id = ?1",
             [movie_id],
             |r| Ok(MissingArt { poster: r.get(0)?, backdrop: r.get(1)?, logo: r.get(2)? }),
@@ -492,7 +523,7 @@ impl Library {
         let conn = self.db.lock();
         let row = conn.query_row(
             "SELECT original_title, overview, tagline, runtime_min, release_date, genres, certification, collection,
-                    directors, writers, COALESCE(fanart, provider_backdrop) IS NOT NULL, logo IS NOT NULL,
+                    directors, writers, COALESCE(fanart, provider_backdrop) IS NOT NULL, COALESCE(local_logo, logo) IS NOT NULL,
                     tmdb_id, imdb_id, locked
              FROM movie WHERE id = ?1",
             [movie_id],

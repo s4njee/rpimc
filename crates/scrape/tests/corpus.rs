@@ -3,7 +3,9 @@
 //! match for a name marked "?"), and nothing may match the wrong film.
 //!
 //! Record or refresh the fixtures (needs a TMDB key in secrets.toml):
-//!     cargo run -p rpimc -- record-fixtures
+//!     tools/record-fixtures
+//! Require a complete replay, including on a checkout with no recordings:
+//!     tools/record-fixtures --check
 
 use std::path::Path;
 use std::sync::Arc;
@@ -47,10 +49,18 @@ fn cases() -> Vec<Case<'static>> {
 async fn tricky_names_match_the_right_film() {
     let recorded = Path::new(FIXTURES)
         .read_dir()
-        .map(|mut d| d.next().is_some())
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        })
         .unwrap_or(false);
     if !recorded {
-        eprintln!("skipped: no TMDB fixtures yet; run `cargo run -p rpimc -- record-fixtures`");
+        let message = "no TMDB fixtures; run `tools/record-fixtures` with a configured TMDB key";
+        assert!(
+            std::env::var("RPIMC_REQUIRE_TMDB_FIXTURES").as_deref() != Ok("1"),
+            "{message}"
+        );
+        eprintln!("skipped: {message}");
         return;
     }
     // The key is never sent: replayed fixtures ignore credentials.

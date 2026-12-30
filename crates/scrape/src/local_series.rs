@@ -17,6 +17,7 @@ pub struct LocalSeries {
     pub tmdb_id: Option<u64>,
     pub anilist_id: Option<u64>,
     pub imdb_id: Option<String>,
+    pub episode_group: Option<String>,
     /// `"numbering": "absolute"`: file names count episodes straight
     /// through, mapped onto TMDB's seasons by their lengths.
     pub absolute: bool,
@@ -35,6 +36,7 @@ impl LocalSeries {
         self.tmdb_id = self.tmdb_id.or(other.tmdb_id);
         self.anilist_id = self.anilist_id.or(other.anilist_id);
         self.imdb_id = self.imdb_id.or(other.imdb_id);
+        self.episode_group = self.episode_group.or(other.episode_group);
         self.absolute |= other.absolute;
         self
     }
@@ -50,6 +52,8 @@ struct SeriesJson {
     numbering: Option<String>,
     tmdb_id: Option<u64>,
     anilist_id: Option<u64>,
+    #[serde(alias = "tmdb_episode_group", alias = "episode_group")]
+    tmdb_episode_group_id: Option<String>,
 }
 
 /// Atrium's `series.json`. Zero ids mean "none", as Atrium writes them;
@@ -61,6 +65,7 @@ pub fn parse_series_json(text: &str) -> Option<LocalSeries> {
         tmdb_id: j.tmdb_id.filter(|&i| i > 0),
         anilist_id: j.anilist_id.filter(|&i| i > 0),
         absolute: j.numbering.as_deref() == Some("absolute"),
+        episode_group: clean(j.tmdb_episode_group_id),
         ..Default::default()
     })
 }
@@ -112,6 +117,7 @@ pub fn parse_tvshow_nfo(text: &str) -> Option<LocalSeries> {
             .or(clean(xml.imdbid.clone()))
             .filter(|i| i.starts_with("tt")),
         absolute: false,
+        episode_group: None,
     })
 }
 
@@ -133,13 +139,64 @@ struct XmlEpisode {
     outline: Option<String>,
     aired: Option<String>,
     premiered: Option<String>,
+    season: Option<u32>,
+    episode: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct XmlSeason {
+    seasonnumber: Option<u32>,
+    title: Option<String>,
+    plot: Option<String>,
+    outline: Option<String>,
+}
+
+pub fn parse_season_nfo(text: &str) -> Option<(Option<u32>, Option<String>, Option<String>)> {
+    let start = text.find("<season")?;
+    let season: XmlSeason = quick_xml::de::from_str(&text[start..]).ok()?;
+    Some((
+        season.seasonnumber,
+        clean(season.title),
+        clean(season.plot).or(clean(season.outline)),
+    ))
 }
 
 pub fn parse_episode_nfo(text: &str) -> Option<LocalEpisode> {
-    let trimmed = text.trim_start_matches('\u{feff}').trim();
-    let start = trimmed.find("<episodedetails")?;
-    let end = trimmed[start..].find("</episodedetails>")? + start + "</episodedetails>".len();
-    let xml: XmlEpisode = quick_xml::de::from_str(&trimmed[start..end]).ok()?;
+    episode_blocks(text).next().and_then(local_episode)
+}
+
+/// When one file contains a range, use only the NFO block for this episode.
+pub fn parse_episode_nfo_for(
+    text: &str,
+    season: Option<u32>,
+    episode: Option<u32>,
+    primary: bool,
+) -> Option<LocalEpisode> {
+    let mut unnumbered = None;
+    for block in episode_blocks(text) {
+        if block.episode.is_some()
+            && block.episode == episode
+            && block.season.is_none_or(|n| Some(n) == season)
+        {
+            return local_episode(block);
+        }
+        if unnumbered.is_none() && block.episode.is_none() {
+            unnumbered = local_episode(block);
+        }
+    }
+    if primary { unnumbered } else { None }
+}
+
+fn episode_blocks(text: &str) -> impl Iterator<Item = XmlEpisode> {
+    text.split_inclusive("</episodedetails>")
+        .filter_map(|block| {
+            let start = block.find("<episodedetails")?;
+            quick_xml::de::from_str(&block[start..]).ok()
+        })
+}
+
+fn local_episode(xml: XmlEpisode) -> Option<LocalEpisode> {
     let aired = clean(xml.aired)
         .or(clean(xml.premiered))
         .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-');
@@ -189,18 +246,21 @@ pub fn folder_tags(name: &str) -> LocalSeries {
 /// Everything the folders of one series say, reading `series.json` and
 /// `tvshow.nfo` inside each (a series can span several release folders).
 pub fn read(folders: &[PathBuf]) -> LocalSeries {
-    let read_file = |dir: &Path, name: &str| std::fs::read_to_string(dir.join(name)).ok();
+    read_with(folders, |path| std::fs::read_to_string(path).ok())
+}
+
+pub fn read_with(folders: &[PathBuf], read_file: impl Fn(&Path) -> Option<String>) -> LocalSeries {
     let mut json = LocalSeries::default();
     let mut nfo = LocalSeries::default();
     let mut tags = LocalSeries::default();
     for dir in folders {
-        if let Some(j) = read_file(dir, "series.json")
+        if let Some(j) = read_file(&dir.join("series.json"))
             .as_deref()
             .and_then(parse_series_json)
         {
             json = json.or(j);
         }
-        if let Some(n) = read_file(dir, "tvshow.nfo")
+        if let Some(n) = read_file(&dir.join("tvshow.nfo"))
             .as_deref()
             .and_then(parse_tvshow_nfo)
         {
@@ -280,6 +340,15 @@ mod tests {
             None
         );
         assert_eq!(parse_episode_nfo("<tvshow><title>x</title></tvshow>"), None);
+        let combined = "<episodedetails><episode>1</episode><title>First</title></episodedetails><episodedetails><episode>2</episode><title>Second</title></episodedetails>";
+        assert_eq!(
+            parse_episode_nfo_for(combined, Some(1), Some(2), false)
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("Second")
+        );
+        assert!(parse_episode_nfo_for(combined, Some(1), Some(3), false).is_none());
     }
 
     #[test]

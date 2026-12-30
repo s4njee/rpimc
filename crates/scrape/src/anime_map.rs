@@ -188,14 +188,49 @@ pub fn place_cumulative(seasons: &[(u32, u32)], n: u32) -> Option<Placed> {
     None
 }
 
-/// Whether a part's AniList start date and the air date of the TMDB episode
-/// it was placed on agree: within two months, or unknown. Guards against a
-/// wrong offset putting every title one cour out.
+/// Whether AniList and TMDB agree; allow time zones and partial dates.
 pub fn dates_agree(anilist: Option<&str>, tmdb: Option<&str>) -> bool {
+    if let (Some(a), Some(t)) = (anilist, tmdb)
+        && a.len() != t.len()
+    {
+        return a.starts_with(t) || t.starts_with(a);
+    }
     let (Some(a), Some(t)) = (anilist.and_then(days), tmdb.and_then(days)) else {
         return true;
     };
-    (a - t).abs() <= 60
+    (a - t).abs() <= 2
+}
+
+/// Prefer a uniquely dated start over an incorrect offset from the list.
+pub fn dated_start<'a>(
+    part: &Part,
+    episodes: impl IntoIterator<Item = (Placed, Option<&'a str>)>,
+) -> Option<Placed> {
+    let expected = Placed {
+        season: part.season,
+        episode: part.offset + 1,
+    };
+    let mut expected_date = None;
+    let mut hits = Vec::new();
+    for (place, aired) in episodes {
+        if place == expected {
+            expected_date = aired;
+        }
+        if let Some(start) = part.start_date.as_deref().filter(|date| date.len() == 10)
+            && aired.is_some_and(|date| date.len() == 10 && dates_agree(Some(start), Some(date)))
+            && place.season > 0
+        {
+            hits.push(place);
+        }
+    }
+    if hits.contains(&expected) {
+        return Some(expected);
+    }
+    match hits.as_slice() {
+        [unique] => Some(*unique),
+        [] if dates_agree(part.start_date.as_deref(), expected_date) => Some(expected),
+        _ => None,
+    }
 }
 
 /// Midnight UTC of a YYYY-MM-DD date, in Unix seconds.

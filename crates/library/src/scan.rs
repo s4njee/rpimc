@@ -218,6 +218,11 @@ pub(crate) fn scan_movies(
             }
         };
         touched_movies.insert(movie_id);
+        tx.execute(
+            "INSERT INTO scrape_job (movie_id, provider) VALUES (?1, 'local')
+             ON CONFLICT(movie_id, provider) DO UPDATE SET state = 'pending', attempts = 0, next_attempt = 0, last_error = NULL",
+            [movie_id],
+        )?;
 
         if existing.is_some() && unchanged {
             // Same file, better rules: only where it belongs changes.
@@ -297,8 +302,13 @@ fn refresh_local_art(
         fanart_names.extend(["fanart".into(), "backdrop".into()]);
     }
     tx.execute(
-        "UPDATE movie SET poster = ?2, fanart = ?3 WHERE id = ?1",
-        params![movie_id, pick(&poster_names), pick(&fanart_names)],
+        "UPDATE movie SET poster = ?2, fanart = ?3, local_logo = ?4 WHERE id = ?1",
+        params![
+            movie_id,
+            pick(&poster_names),
+            pick(&fanart_names),
+            if alone { pick(&["logo".into()]) } else { None }
+        ],
     )?;
     Ok(())
 }

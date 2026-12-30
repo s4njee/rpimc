@@ -11,4 +11,4 @@ match_state: string,
 /**
  * Best available version.
  */
-height: number | null, hdr: string | null, duration_s: number | null, position_s: number, watched: boolean, };
+height: number | null, hdr: string | null, duration_s: number | null, position_s: number, watched: boolean, genres: Array<string>, rating: number | null, last_played: number | null, };

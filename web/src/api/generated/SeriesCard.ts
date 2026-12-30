@@ -15,4 +15,4 @@ episodes: number, unwatched: number,
 /**
  * When an episode was last played, for "Next up" ordering.
  */
-last_played: number | null, };
+last_played: number | null, alternate_titles: Array<string>, };

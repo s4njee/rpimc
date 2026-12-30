@@ -41,6 +41,26 @@ pub struct SeriesCard {
     /// When an episode was last played, for "Next up" ordering.
     #[ts(type = "number | null")]
     pub last_played: Option<i64>,
+    pub alternate_titles: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+#[ts(export)]
+pub struct ContinuingEpisode {
+    #[ts(type = "number")]
+    pub id: i64,
+    #[ts(type = "number")]
+    pub series_id: i64,
+    pub series_title: String,
+    pub kind: SourceKind,
+    pub title: Option<String>,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    pub has_poster: bool,
+    pub position_s: f64,
+    pub duration_s: Option<f64>,
+    #[ts(type = "number")]
+    pub last_played: i64,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -69,6 +89,8 @@ pub struct EpisodeEntry {
 #[ts(export)]
 pub struct SeasonEntry {
     pub season: Option<u32>,
+    pub title: Option<String>,
+    pub overview: Option<String>,
     pub episodes: Vec<EpisodeEntry>,
 }
 
@@ -100,19 +122,26 @@ pub struct SeriesDetail {
     /// watched, else the first.
     #[ts(type = "number | null")]
     pub next_up: Option<i64>,
+    pub cast: Vec<crate::CastEntry>,
 }
 
 const CARD_COLUMNS: &str = "s.id, s.title, s.sort_title, s.year, s.added_at,
     COALESCE(s.poster, s.provider_poster) IS NOT NULL, s.match_state, s.format,
-    (SELECT COUNT(DISTINCT e.id) FROM episode e JOIN file f ON f.episode_id = e.id
+    (SELECT COUNT(DISTINCT e.id) FROM episode e JOIN episode_media f ON f.episode_id = e.id
        WHERE e.series_id = s.id AND f.missing = 0),
-    (SELECT COUNT(DISTINCT e.id) FROM episode e JOIN file f ON f.episode_id = e.id
+    (SELECT COUNT(DISTINCT e.id) FROM episode e JOIN episode_media f ON f.episode_id = e.id
        LEFT JOIN episode_playstate p ON p.episode_id = e.id
        WHERE e.series_id = s.id AND f.missing = 0 AND COALESCE(p.watched, 0) = 0),
     (SELECT MAX(p.last_played) FROM episode e JOIN episode_playstate p ON p.episode_id = e.id
-       WHERE e.series_id = s.id)";
+       WHERE e.series_id = s.id), s.original_title, s.alternate_titles";
 
 fn card_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<SeriesCard> {
+    let mut alternate_titles = crate::meta::list_of(r.get(12)?);
+    if let Some(title) = r.get::<_, Option<String>>(11)?
+        && !alternate_titles.contains(&title)
+    {
+        alternate_titles.push(title);
+    }
     Ok(SeriesCard {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -125,6 +154,7 @@ fn card_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<SeriesCard> {
         episodes: r.get(8)?,
         unwatched: r.get(9)?,
         last_played: r.get(10)?,
+        alternate_titles,
     })
 }
 
@@ -133,12 +163,77 @@ fn card_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<SeriesCard> {
 const EPISODE_ORDER: &str = "CASE WHEN e.season = 0 THEN 1 ELSE 0 END, e.season, e.episode, e.air_date, e.title, e.name_key";
 
 impl Library {
+    /// The next available episode in the same ordering as the series page.
+    pub fn episode_after(&self, episode_id: i64, played_file_id: i64) -> Result<Option<i64>> {
+        let conn = self.db.lock();
+        Ok(conn
+            .query_row(
+                &format!(
+                    "WITH ordered AS (
+                 SELECT e.id, ROW_NUMBER() OVER (ORDER BY {EPISODE_ORDER}, e.id) AS position
+                 FROM episode e WHERE e.series_id = (SELECT series_id FROM episode WHERE id = ?1)
+                   AND EXISTS (SELECT 1 FROM episode_media f WHERE f.episode_id = e.id AND f.missing = 0)
+             ) SELECT id FROM ordered WHERE position > (SELECT position FROM ordered WHERE id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM episode_media f WHERE f.episode_id = ordered.id AND f.id = ?2)
+               ORDER BY position LIMIT 1"
+                ),
+                params![episode_id, played_file_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_episode_file_watched(&self, file_id: i64) -> Result<()> {
+        self.db.lock().execute(
+            "INSERT INTO episode_playstate (episode_id, position_s, watched, play_count, last_played)
+             SELECT DISTINCT episode_id, 0, 1, 1, ?2 FROM episode_media WHERE id = ?1
+             ON CONFLICT(episode_id) DO UPDATE SET position_s = 0, watched = 1,
+                 play_count = play_count + 1, last_played = excluded.last_played",
+            params![file_id, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn continuing_episodes(&self) -> Result<Vec<ContinuingEpisode>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT e.id, s.id, s.title, s.kind, e.title, e.season, e.episode,
+                    COALESCE(s.poster, s.provider_poster) IS NOT NULL,
+                    p.position_s, p.duration_s, p.last_played
+             FROM episode_playstate p JOIN episode e ON e.id = p.episode_id
+             JOIN series s ON s.id = e.series_id
+             WHERE p.watched = 0 AND p.position_s >= 30 AND p.last_played IS NOT NULL
+               AND EXISTS (SELECT 1 FROM episode_media f WHERE f.episode_id = e.id AND f.missing = 0)
+             ORDER BY p.last_played DESC, e.id DESC LIMIT 12",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ContinuingEpisode {
+                id: r.get(0)?,
+                series_id: r.get(1)?,
+                series_title: r.get(2)?,
+                kind: if r.get::<_, String>(3)? == "anime" {
+                    SourceKind::Anime
+                } else {
+                    SourceKind::Shows
+                },
+                title: r.get(4)?,
+                season: r.get(5)?,
+                episode: r.get(6)?,
+                has_poster: r.get(7)?,
+                position_s: r.get(8)?,
+                duration_s: r.get(9)?,
+                last_played: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Series of one kind with at least one episode present.
     pub fn series_cards(&self, kind: SourceKind) -> Result<Vec<SeriesCard>> {
         let conn = self.db.lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {CARD_COLUMNS} FROM series s
-             WHERE s.kind = ?1 AND EXISTS (SELECT 1 FROM episode e JOIN file f ON f.episode_id = e.id
+             WHERE s.kind = ?1 AND EXISTS (SELECT 1 FROM episode e JOIN episode_media f ON f.episode_id = e.id
                                            WHERE e.series_id = s.id AND f.missing = 0)
              ORDER BY s.sort_title"
         ))?;
@@ -161,7 +256,7 @@ impl Library {
         let mut detail = conn.query_row(
             "SELECT kind, original_title, overview, genres, status, first_air_date, certification, score,
                     next_episode, next_airing_at, tmdb_id, anilist_id,
-                    COALESCE(fanart, provider_backdrop) IS NOT NULL, logo IS NOT NULL
+                    COALESCE(fanart, provider_backdrop) IS NOT NULL, COALESCE(local_logo, logo) IS NOT NULL, cast_json
              FROM series WHERE id = ?1",
             [series_id],
             |r| {
@@ -185,6 +280,7 @@ impl Library {
                     anilist_id: r.get(11)?,
                     has_backdrop: r.get(12)?,
                     has_logo: r.get(13)?,
+                    cast: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or_default(),
                     seasons: Vec::new(),
                     next_up: None,
                 })
@@ -193,12 +289,12 @@ impl Library {
         let mut stmt = conn.prepare(&format!(
             "SELECT e.id, e.season, e.episode, e.episode_end, e.title, e.overview, e.air_date,
                     e.still IS NOT NULL OR e.still_url IS NOT NULL, e.runtime_min,
-                    (SELECT MAX(f.duration_s) FROM file f WHERE f.episode_id = e.id AND f.missing = 0),
+                    (SELECT MAX(f.duration_s) FROM episode_media f WHERE f.episode_id = e.id AND f.missing = 0),
                     COALESCE(p.position_s, 0), COALESCE(p.watched, 0),
-                    (SELECT f.height FROM file f WHERE f.episode_id = e.id AND f.missing = 0 ORDER BY f.height DESC NULLS LAST LIMIT 1),
-                    (SELECT f.hdr FROM file f WHERE f.episode_id = e.id AND f.missing = 0 ORDER BY f.height DESC NULLS LAST LIMIT 1)
+                    (SELECT f.height FROM episode_media f WHERE f.episode_id = e.id AND f.missing = 0 ORDER BY f.height DESC NULLS LAST LIMIT 1),
+                    (SELECT f.hdr FROM episode_media f WHERE f.episode_id = e.id AND f.missing = 0 ORDER BY f.height DESC NULLS LAST LIMIT 1)
              FROM episode e LEFT JOIN episode_playstate p ON p.episode_id = e.id
-             WHERE e.series_id = ?1 AND EXISTS (SELECT 1 FROM file f WHERE f.episode_id = e.id AND f.missing = 0)
+             WHERE e.series_id = ?1 AND EXISTS (SELECT 1 FROM episode_media f WHERE f.episode_id = e.id AND f.missing = 0)
              ORDER BY {EPISODE_ORDER}"
         ))?;
         let episodes: Vec<EpisodeEntry> = stmt
@@ -222,13 +318,34 @@ impl Library {
             })?
             .collect::<rusqlite::Result<_>>()?;
         detail.next_up = next_up(&episodes);
+        let mut stmt =
+            conn.prepare("SELECT season, title, overview FROM local_season WHERE series_id = ?1")?;
+        let rows = stmt.query_map([series_id], |r| {
+            Ok((
+                r.get::<_, u32>(0)?,
+                (
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ),
+            ))
+        })?;
+        let mut season_metadata =
+            rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
         for e in episodes {
             match detail.seasons.last_mut() {
                 Some(s) if s.season == e.season => s.episodes.push(e),
-                _ => detail.seasons.push(SeasonEntry {
-                    season: e.season,
-                    episodes: vec![e],
-                }),
+                _ => {
+                    let (title, overview) = e
+                        .season
+                        .and_then(|season| season_metadata.remove(&season))
+                        .unwrap_or_default();
+                    detail.seasons.push(SeasonEntry {
+                        season: e.season,
+                        title,
+                        overview,
+                        episodes: vec![e],
+                    });
+                }
             }
         }
         Ok(Some(detail))
@@ -240,6 +357,10 @@ impl Library {
 
     pub fn series_hero(&self, series_id: i64) -> Result<Option<PathBuf>> {
         self.series_art(series_id, "COALESCE(fanart, provider_backdrop)", art::hero)
+    }
+
+    pub fn series_logo(&self, series_id: i64) -> Result<Option<PathBuf>> {
+        self.series_art(series_id, "COALESCE(local_logo, logo)", art::logo)
     }
 
     fn series_art(
@@ -303,7 +424,7 @@ impl Library {
             Item::Episode(id) => {
                 let conn = self.db.lock();
                 let mut stmt = conn.prepare(
-                    "SELECT id, path, edition, part, probe FROM file WHERE episode_id = ?1 AND missing = 0
+                    "SELECT id, path, edition, part, probe FROM episode_media WHERE episode_id = ?1 AND missing = 0
                      ORDER BY height DESC NULLS LAST, hdr IS NULL, part",
                 )?;
                 let rows = stmt.query_map([id], |r| {

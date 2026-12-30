@@ -3,12 +3,15 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use rpimc_library::{Item, MovieCard, MovieDetail, SeriesCard, SeriesDetail, SourceKind};
+use rpimc_library::{
+    ContinuingEpisode, Item, MovieCard, MovieDetail, SeriesCard, SeriesDetail, Source,
+    SourceConfig, SourceKind,
+};
 use rpimc_player::Route;
 use rpimc_scrape::tmdb::Tmdb;
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/movies/{id}/poster", get(poster))
         .route("/api/movies/{id}/backdrop", get(backdrop))
         .route("/api/movies/{id}/logo", get(logo))
+        .route("/api/art/{name}", get(immutable_art))
         .route("/api/movies/{id}/candidates", get(candidates))
         .route("/api/movies/{id}/match", post(set_match))
         .route("/api/movies/{id}/refresh", post(refresh))
@@ -30,11 +34,16 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/movies/{id}/watched", post(watched))
         .route("/api/player/stop", post(stop))
         .route("/api/library/scan", post(scan))
+        .route("/api/library/sources", get(sources).post(add_source))
+        .route("/api/library/sources/{id}/disable", post(disable_source))
+        .route("/api/library/art-size", get(art_size))
+        .route("/api/library/continuing-episodes", get(continuing_episodes))
         .route("/api/shows", get(shows))
         .route("/api/anime", get(anime))
         .route("/api/series/{id}", get(series_detail))
         .route("/api/series/{id}/poster", get(series_poster))
         .route("/api/series/{id}/backdrop", get(series_backdrop))
+        .route("/api/series/{id}/logo", get(series_logo))
         .route("/api/series/{id}/refresh", post(series_refresh))
         .route("/api/series/{id}/candidates", get(series_candidates))
         .route("/api/series/{id}/match", post(series_match))
@@ -44,7 +53,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 /// An error as a status code with a message the UI can show.
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -64,10 +73,114 @@ impl From<tokio::task::JoinError> for ApiError {
     }
 }
 
+pub(crate) fn require_local(
+    peer: std::net::SocketAddr,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    let loopback_host = host
+        .and_then(|host| host.parse::<axum::http::uri::Authority>().ok())
+        .is_some_and(|authority| {
+            let host = authority.host().trim_matches(['[', ']']);
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+    // A foreign webpage must not reach the TV's settings through loopback.
+    let same_origin = headers.get(header::ORIGIN).is_none_or(|origin| {
+        let Ok(origin) = origin.to_str() else {
+            return false;
+        };
+        host.is_some_and(|host| {
+            origin
+                .strip_prefix("http://")
+                .or_else(|| origin.strip_prefix("https://"))
+                == Some(host)
+        })
+    });
+    if peer.ip().is_loopback() && loopback_host && same_origin {
+        Ok(())
+    } else {
+        Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Open Settings on the device running rpimc".into(),
+        ))
+    }
+}
+
+async fn sources(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Source>>, ApiError> {
+    require_local(peer, &headers)?;
+    let lib = state.library.clone();
+    Ok(Json(
+        tokio::task::spawn_blocking(move || lib.sources()).await??,
+    ))
+}
+
+async fn add_source(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(mut source): Json<SourceConfig>,
+) -> Result<StatusCode, ApiError> {
+    require_local(peer, &headers)?;
+    source.name = source.name.trim().to_owned();
+    if !source.path.is_absolute() || source.name.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Enter a name and an absolute folder path".into(),
+        ));
+    }
+    let lib = state.library.clone();
+    if !tokio::task::spawn_blocking(move || lib.add_local_source(&source)).await?? {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "That folder is already a source".into(),
+        ));
+    }
+    let _ = state.rescan.try_send(());
+    let _ = state.events.send(Event::Library);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn disable_source(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    require_local(peer, &headers)?;
+    let lib = state.library.clone();
+    if !tokio::task::spawn_blocking(move || lib.disable_local_source(id)).await?? {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "No Settings source with that ID".into(),
+        ));
+    }
+    let _ = state.rescan.try_send(());
+    let _ = state.events.send(Event::Library);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn movies(State(state): State<Arc<AppState>>) -> Result<Json<Vec<MovieCard>>, ApiError> {
     let lib = state.library.clone();
     Ok(Json(
         tokio::task::spawn_blocking(move || lib.movies()).await??,
+    ))
+}
+
+async fn continuing_episodes(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<ContinuingEpisode>>, ApiError> {
+    let lib = state.library.clone();
+    Ok(Json(
+        tokio::task::spawn_blocking(move || lib.continuing_episodes()).await??,
     ))
 }
 
@@ -82,48 +195,85 @@ async fn detail(
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such film".into()))
 }
 
-/// Serves a scaled image made by `make`. Its file name changes whenever
-/// the source does, but the URL does not, so caching stays short.
+/// Resolves a mutable item artwork URL to a cacheable content URL.
 async fn image(
     state: &AppState,
     id: i64,
     make: fn(&rpimc_library::Library, i64) -> anyhow::Result<Option<std::path::PathBuf>>,
-    content_type: &'static str,
 ) -> Result<Response, ApiError> {
     let lib = state.library.clone();
-    let Some(path) = tokio::task::spawn_blocking(move || make(&lib, id)).await?? else {
+    let name = tokio::task::spawn_blocking(move || {
+        make(&lib, id)?
+            .map(|path| lib.publish_art(&path))
+            .transpose()
+    })
+    .await??;
+    let Some(name) = name else {
         return Err(ApiError(StatusCode::NOT_FOUND, "no image".into()));
     };
-    let bytes = tokio::fs::read(&path).await.map_err(anyhow::Error::from)?;
+    Ok(art_redirect(&name))
+}
+
+fn art_redirect(name: &str) -> Response {
+    let mut response = Redirect::temporary(&format!("/api/art/{name}")).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+    response
+}
+
+async fn immutable_art(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> Result<Response, ApiError> {
+    let path = state
+        .library
+        .immutable_art(&name)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no image".into()))?;
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| ApiError(StatusCode::NOT_FOUND, "no image".into()))?;
+    let content_type = if name.ends_with(".png") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
     Ok((
         [
             (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "max-age=300"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
         ],
         Body::from(bytes),
     )
         .into_response())
 }
 
+async fn art_size(State(state): State<Arc<AppState>>) -> Result<Json<u64>, ApiError> {
+    let lib = state.library.clone();
+    Ok(Json(
+        tokio::task::spawn_blocking(move || lib.art_size()).await??,
+    ))
+}
+
 async fn poster(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    image(&state, id, |l, id| l.card_poster(id), "image/jpeg").await
+    image(&state, id, |l, id| l.card_poster(id)).await
 }
 
 async fn backdrop(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    image(&state, id, |l, id| l.hero(id), "image/jpeg").await
+    image(&state, id, |l, id| l.hero(id)).await
 }
 
 async fn logo(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    image(&state, id, |l, id| l.logo(id), "image/png").await
+    image(&state, id, |l, id| l.logo(id)).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,6 +386,9 @@ pub struct PlayRequest {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub file_id: Option<i64>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub accent: Option<String>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -257,7 +410,7 @@ async fn play(
     }
     let route = state
         .player
-        .play(Item::Movie(id), req.from_start, req.file_id)
+        .play_with_accent(Item::Movie(id), req.from_start, req.file_id, req.accent)
         .await
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
     Ok(Json(PlayResponse { route }))
@@ -324,14 +477,21 @@ async fn series_poster(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    image(&state, id, |l, id| l.series_poster(id), "image/jpeg").await
+    image(&state, id, |l, id| l.series_poster(id)).await
 }
 
 async fn series_backdrop(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    image(&state, id, |l, id| l.series_hero(id), "image/jpeg").await
+    image(&state, id, |l, id| l.series_hero(id)).await
+}
+
+async fn series_logo(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    image(&state, id, |l, id| l.series_logo(id)).await
 }
 
 /// An AniList entry (anime) or TMDB series (shows) to choose from when
@@ -481,15 +641,9 @@ async fn episode_still(
         }
         (None, None) => return Err(ApiError(StatusCode::NOT_FOUND, "no still".into())),
     };
-    let bytes = tokio::fs::read(&card).await.map_err(anyhow::Error::from)?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "image/jpeg"),
-            (header::CACHE_CONTROL, "max-age=86400"),
-        ],
-        Body::from(bytes),
-    )
-        .into_response())
+    let lib = state.library.clone();
+    let name = tokio::task::spawn_blocking(move || lib.publish_art(&card)).await??;
+    Ok(art_redirect(&name))
 }
 
 async fn play_episode(
@@ -505,7 +659,7 @@ async fn play_episode(
     }
     let route = state
         .player
-        .play(Item::Episode(id), req.from_start, req.file_id)
+        .play_with_accent(Item::Episode(id), req.from_start, req.file_id, req.accent)
         .await
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
     Ok(Json(PlayResponse { route }))

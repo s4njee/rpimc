@@ -54,7 +54,7 @@ silently stuttering.
 ## 2. Architecture
 
 ```
-systemd (rpimc.service, user sanjee, after network-online + seatd)
+systemd (rpimc.service, after seatd and the user manager, works offline)
  └─ rpimc (Rust)                         HTTP/WS :8787, SQLite, scrapers, scanner
      ├─ cage -d -s                       UI owner; restarted around HDR playback
      │   ├─ chromium --kiosk http://127.0.0.1:8787/
@@ -254,8 +254,8 @@ documentaries.
 |---|---|---|
 | SDR, any codec | **In cage**: mpv `dmabuf-wayland` | The output switches to the content's rate if it isn't 60/30 (story P3.4) |
 | HDR10 / HDR10+ (PQ) | **Handoff**: patched mpv on KMS | `--drm-mode=WxH@R` from the probe; `max bpc` 12 first |
-| HLG | Handoff | The patch's HLG signalling is untested: a P3.7 acceptance item |
-| Dolby Vision profile 8 | Handoff on its HDR10 base layer | |
+| HLG | In cage, tone mapped to SDR | Includes the HLG base layer of Dolby Vision profile 8.4 |
+| Dolby Vision profile 8.1 | Handoff on its HDR10 base layer | Profile 8.2 plays its SDR base layer in cage |
 | Dolby Vision profile 5 | Refuse with an explanation | No HDR10 base layer; colours would be wrong |
 | Software codecs (H.264 > 1080p60, VP9/AV1 4K) | In cage, with a warning on the detail page | `dmabuf-wayland` with software frames is unverified (P3.1) |
 
@@ -264,10 +264,11 @@ documentaries.
 - **The OSD is mpv's**, drawn by an rpimc Lua script with colours exported
   from the active theme (as Atrium's `atrium-overlay.lua`). It is the same in
   both routes, because Chromium is not running during a handoff.
-- **Input:** inside cage, mpv's window has keyboard focus, so keys reach it
-  through Wayland and an rpimc `input.conf`. During a handoff there is no
-  compositor, so the backend reads evdev (keyboard, CEC, gamepad) and sends
-  IPC commands. Both paths share one key map.
+- **Input:** keyboards use Wayland in the library and SDR player. During a
+  handoff, the backend reads the keyboard through evdev. The backend handles
+  CEC remotes exposed as Linux CEC input devices and gamepads with a D-pad
+  across both playback routes and the kiosk menu. During playback it sends
+  keys to mpv over IPC. Both playback routes use the same mpv bindings.
 - **Resume and watched:** the backend polls `time-pos` and saves on stop and
   every 10 s. An item counts as watched past 90% or when the credits
   chapter starts.
@@ -287,33 +288,33 @@ checkboxes. Effort is S (≤ 1 day), M (≤ 3 days) or L (≤ 1 week).
 Goal: a workspace that builds on the desktop and the Pi, with the spike's
 display behaviour reproduced in Rust.
 
-**F0.1 — Workspace and dev loop (M).** *As the developer I want one command
+**F0.1 — Workspace and dev loop (M).** ✅ Complete. *As the developer I want one command
 to run everything on my desktop so that I iterate without the Pi.*
-- [ ] Cargo workspace with the crates above; `web/` Vite + Solid + TS; `design/` copied from the Atrium handoff.
-- [ ] `cargo run` serves the built UI; `npm run dev` serves it with hot reload and proxies `/api` to the backend. The UI opens in any browser.
-- [ ] mpv plays in a window on the desktop through the same player code.
-- [ ] CI on push: `cargo fmt/clippy -D warnings/test`, `tsc`, `vitest`, web build.
+- [x] Cargo workspace with the crates above; `web/` Vite + Solid + TS; `design/` copied from the Atrium handoff.
+- [x] `cargo run` serves the built UI; `npm run dev` serves it with hot reload and proxies `/api` to the backend. The UI opens in any browser.
+- [x] mpv plays in a window on the desktop through the same player code.
+- [x] CI on push: `cargo fmt/clippy -D warnings/test`, `tsc`, `vitest`, web build.
 
-**F0.2 — Cross-build and deploy (S).** *… so that a change reaches neo in one step.*
-- [ ] `cargo zigbuild --target aarch64-unknown-linux-gnu --release` from the desktop.
-- [ ] `tools/deploy.sh` copies the binary and web build to neo and restarts `rpimc.service`.
+**F0.2 — Cross-build and deploy (S).** ✅ Complete. *… so that a change reaches neo in one step.*
+- [x] `cargo zigbuild --target aarch64-unknown-linux-gnu --release` from the desktop.
+- [x] `tools/deploy.sh` copies the binary and web build to neo and restarts `rpimc.service`.
 
-**F0.3 — Pi install script (M).** *As an owner I want one script to prepare a fresh Pi so that a reimage is cheap.*
-- [ ] Installs cage, seatd, chromium, mpv, ffmpeg, wlr-randr, pipewire; enables seatd and lingering.
-- [ ] Sets `cma-512` (with a backup and a reboot prompt) and builds Atrium's patched mpv into `/opt/rpimc-mpv`.
-- [ ] ~~Installs `rpimc-display-helper` with a sudoers rule.~~ Not needed: with the display released, rpimc becomes DRM master on open and sets `max bpc` without root (found on neo, 2026-11-03).
-- [ ] Idempotent: a second run changes nothing.
+**F0.3 — Pi install script (M).** ✅ Complete. *As an owner I want one script to prepare a fresh Pi so that a reimage is cheap.*
+- [x] Installs cage, seatd, chromium, mpv, ffmpeg, wlr-randr, pipewire; enables seatd and lingering.
+- [x] Sets `cma-512` (with a backup and a reboot prompt) and builds Atrium's patched mpv into `/opt/rpimc-mpv`.
+- [x] ~~Installs `rpimc-display-helper` with a sudoers rule.~~ Not needed: with the display released, rpimc becomes DRM master on open and sets `max bpc` without root (found on neo, 2026-11-03).
+- [x] Idempotent: a second run changes nothing.
 
-**F0.4 — Display supervisor (M).** *As the backend I want to own cage's lifecycle so that HDR can take the display.*
-- [ ] Starts cage + Chromium with the measured flags and sets 4K@60 at scale 2.
-- [ ] Stops cage by stopping its child (SIGTERM to cage alone leaves it waiting); confirms DRM master is free via the debugfs client list or a failed `SET_MASTER`.
-- [ ] Restarts cage if it crashes, with backoff; logs the reason.
-- [ ] Never exports `WAYLAND_DISPLAY` to cage; passes it to in-cage players.
+**F0.4 — Display supervisor (M).** ✅ Complete. *As the backend I want to own cage's lifecycle so that HDR can take the display.*
+- [x] Starts cage + Chromium with the measured flags and sets 4K@60 at scale 2.
+- [x] Stops cage by stopping its child (SIGTERM to cage alone leaves it waiting); confirms DRM master is free via the debugfs client list or a failed `SET_MASTER`.
+- [x] Restarts cage if it crashes, with backoff; logs the reason.
+- [x] Never exports `WAYLAND_DISPLAY` to cage; passes it to in-cage players.
 
-**F0.5 — UI shell and navigation (M).** *As a viewer I want D-pad navigation to feel instant so that the TV feels like an appliance.*
-- [ ] Spatial nav ported from `spike/web/nav.js` with region memory and exit rules, unit-tested with fixed layouts.
-- [ ] Theme tokens from the Atrium handoff as CSS custom properties; a second theme proves a swap.
-- [ ] The benchmark (`?bench`) ships in the UI; `tools/bench.sh` runs it on neo and fails below budget (section 7).
+**F0.5 — UI shell and navigation (M).** ✅ Complete. *As a viewer I want D-pad navigation to feel instant so that the TV feels like an appliance.*
+- [x] Spatial nav ported from `spike/web/nav.js` with region memory and exit rules, unit-tested with fixed layouts.
+- [x] Theme tokens from the Atrium handoff as CSS custom properties; a second theme proves a swap.
+- [x] The benchmark (`?bench`) ships in the UI; `tools/bench.sh` runs it on neo and fails below budget (section 7).
 
 **F0.6 — Boot to UI (S).** *As a viewer I want the Pi to start into rpimc so that I never see a console.*
 - [ ] `rpimc.service` starts at boot without a login; the menu appears within 20 s of power-on.
@@ -321,146 +322,153 @@ to run everything on my desktop so that I iterate without the Pi.*
 
 ### Epic L1 — Sources and scanning
 
-**L1.1 — Local sources (S).** *As an owner I want to add a folder as Movies, TV Shows or Anime so that the scanner knows what it holds.*
-- [ ] Sources are configured in Settings and in `config.toml`; kind is required.
-- [ ] Health is shown per source (ok, unreachable, empty).
+**L1.1 — Local sources (S).** ✅ Complete. *As an owner I want to add a folder as Movies, TV Shows or Anime so that the scanner knows what it holds.*
+- [x] Sources are configured in Settings and in `config.toml`; kind is required.
+- [x] Health is shown per source (ok, unreachable, empty).
 
-**L1.2 — Network sources (M).** *… so that my NAS libraries appear.*
-- [ ] NFS and SMB through the kernel clients, mounted by a root helper with an allowlist (Atrium's mount-helper model); xsync via `xs mount`.
-- [ ] A stale or unreachable mount never hangs a scan or the UI (time-limited stat in a worker).
+**L1.2 — Network sources (M).** ✅ Complete. *… so that my NAS libraries appear.*
+- [x] NFS and SMB through the kernel clients, mounted by a root helper with an allowlist (Atrium's mount-helper model); xsync via `xs mount`.
+- [x] A stale or unreachable mount never hangs a scan or the UI (time-limited stat in a worker).
 
-**L1.3 — Name parsing (M).** *… so that files map to the right titles before any scraper runs.*
-- [ ] Movie, episode and folder parsers port Atrium's rules (`scanner.h`, `anime_names.h`).
-- [ ] Atrium's test cases are ported as a table-driven test, including fansub names, ranges and date shows.
+**L1.3 — Name parsing (M).** ✅ Complete. *… so that files map to the right titles before any scraper runs.*
+- [x] Movie, episode and folder parsers port Atrium's rules (`scanner.h`, `anime_names.h`).
+- [x] Atrium's test cases are ported as a table-driven test, including fansub names, ranges and date shows.
 
-**L1.4 — Scanner (L).** *… so that a library of thousands of files appears quickly.*
-- [ ] Incremental: unchanged size and mtime are skipped; missing files are flagged, not deleted.
-- [ ] Movies: one item per film, with versions, multi-part stacks and extras recognised.
-- [ ] Shows and anime: series per top-level folder, seasons from subfolders, episodes from names; `series.json` and NFO sidecars read.
-- [ ] Probes each new video once with ffprobe (codec, resolution, fps, transfer, DV profile, tracks, chapters) in a bounded worker pool.
-- [ ] inotify for local sources; a schedule for network sources. Progress is pushed over WebSocket.
-- [ ] 1,000 movies over NFS scan in under 2 minutes, excluding scraping.
+**L1.4 — Scanner (L).** ✅ Complete. *… so that a library of thousands of files appears quickly.*
+- [x] Incremental: unchanged size and mtime are skipped; missing files are flagged, not deleted.
+- [x] Movies: one item per film, with versions, multi-part stacks and extras recognised.
+- [x] Shows and anime: series per top-level folder, seasons from subfolders, episodes from names; `series.json` and NFO sidecars read.
+- [x] Probes each new video once with ffprobe (codec, resolution, fps, transfer, DV profile, tracks, chapters) in a bounded worker pool.
+- [x] inotify for local sources; a schedule for network sources. Progress is pushed over WebSocket.
+- [x] 1,000 movies over NFS scan in under 2 minutes, excluding scraping.
 
 ### Epic S2 — Scrapers
 
-**S2.1 — Scraper framework (M).** *As the developer I want one job system for all providers so that rate limits, retries and resumes behave the same.*
-- [ ] Persisted `scrape_job` queue, per-provider token buckets, backoff, 401/429 handling as in 4.1.
-- [ ] Credential redaction, tested: no key appears in any log line or error string.
-- [ ] Recorded-fixture HTTP client for tests; `tools/record-fixtures` refreshes them.
+**S2.1 — Scraper framework (M).** ✅ Complete. *As the developer I want one job system for all providers so that rate limits, retries and resumes behave the same.*
+- [x] Persisted `scrape_job` queue, per-provider token buckets, backoff, 401/429 handling as in 4.1.
+- [x] Credential redaction, tested: no key appears in any log line or error string.
+- [x] Recorded-fixture HTTP client for tests; `tools/record-fixtures` refreshes them.
 
-**S2.2 — Local metadata (M).** *As an owner I want my NFO files and artwork respected so that curated libraries stay curated.*
-- [ ] Kodi `movie.nfo`, `tvshow.nfo`, `season.nfo` and episode NFOs import as locked fields; `series.json` as in Atrium.
-- [ ] Local artwork files win over provider artwork.
+**S2.2 — Local metadata (M).** ✅ Complete. *As an owner I want my NFO files and artwork respected so that curated libraries stay curated.*
+- [x] Kodi `movie.nfo`, `tvshow.nfo`, `season.nfo` and episode NFOs import as locked fields; `series.json` as in Atrium.
+- [x] Local artwork files win over provider artwork.
 
 **S2.3 — TMDB movies (M).** *As a viewer I want posters, plots, cast and ratings for my films.*
-- [ ] Search, scoring and auto-accept per 4.2–4.3; versions collapse to one card.
-- [ ] Images in the preferred language with fallbacks; logo stored when present.
+- [x] Search, scoring and auto-accept per 4.2–4.3; versions collapse to one card.
+- [x] Images in the preferred language with fallbacks; logo stored when present.
 - [ ] A fixture library of 50 tricky names (sequels, remakes, same-title different-year, foreign titles) matches ≥ 95% correctly, and no wrong auto-accepts.
+  `tools/record-fixtures` captures the 60-name corpus with a configured key.
+  `tools/record-fixtures --check` requires the recordings and applies the
+  match-rate and wrong-match checks offline.
 
-**S2.4 — TMDB TV (L).** *As a viewer I want every episode titled with its plot and still.*
-- [ ] Series, seasons (including specials) and episodes per 4.4.
-- [ ] Absolute numbering and episode groups configured from `series.json`; multi-episode files and date shows.
-- [ ] Weekly refresh for continuing series.
+**S2.4 — TMDB TV (L).** ✅ Complete. *As a viewer I want every episode titled with its plot and still.*
+- [x] Series, seasons (including specials) and episodes per 4.4.
+- [x] Absolute numbering and episode groups configured from `series.json`; multi-episode files and date shows.
+- [x] Weekly refresh for continuing series.
 
-**S2.5 — AniList (M).** *As an anime viewer I want shows identified with their proper titles and art.*
-- [ ] GraphQL search and details with romaji/English/native/synonym scoring and a 2.5 s throttle.
-- [ ] Season entries resolved through `SEQUEL` relations or per-season folders (4.5).
-- [ ] Title-language preference setting.
+**S2.5 — AniList (M).** ✅ Complete. *As an anime viewer I want shows identified with their proper titles and art.*
+- [x] GraphQL search and details with romaji/English/native/synonym scoring and a 2.5 s throttle.
+- [x] Season entries resolved through `SEQUEL` relations or per-season folders (4.5).
+- [x] Title-language preference setting.
 
-**S2.6 — Anime episode mapping (L).** *… so that anime episodes have titles and stills too.*
-- [ ] AniList → TMDB ids via the cached community mapping (refreshed weekly, with the last good copy kept).
-- [ ] Season alignment by start date, falling back to cumulative counts; absolute-numbered fansub files land on the right episodes.
-- [ ] A fixture set of 20 multi-season and long-running series (split cours, recap episodes, specials) maps correctly; mismatches show as "episode details unavailable", never as wrong titles.
+**S2.6 — Anime episode mapping (L).** ✅ Complete. *… so that anime episodes have titles and stills too.*
+- [x] AniList → TMDB ids via the cached community mapping (refreshed weekly, with the last good copy kept).
+- [x] Season alignment by start date, falling back to cumulative counts; absolute-numbered fansub files land on the right episodes.
+- [x] A fixture set of 20 multi-season and long-running series (split cours, recap episodes, specials) maps correctly; mismatches show as "episode details unavailable", never as wrong titles.
 
-**S2.7 — OMDb ratings (S).** *As a viewer I want IMDb, Rotten Tomatoes and Metacritic scores on movie pages.*
-- [ ] Optional key; lookups by IMDb id; 30-day refresh; daily quota respected.
+**S2.7 — OMDb ratings (S).** ✅ Complete. *As a viewer I want IMDb, Rotten Tomatoes and Metacritic scores on movie pages.*
+- [x] Optional key; lookups by IMDb id; 30-day refresh; daily quota respected.
 
-**S2.8 — Fix match (M).** *As an owner I want to correct a wrong match from the couch.*
-- [ ] From any detail page: search a provider, see candidates with poster/year/format, pick one; the match locks.
-- [ ] Unmatched items are listed in Settings → Library with the same flow.
+**S2.8 — Fix match (M).** ✅ Complete. *As an owner I want to correct a wrong match from the couch.*
+- [x] From any detail page: search a provider, see candidates with poster/year/format, pick one; the match locks.
+- [x] Unmatched items are listed in Settings → Library with the same flow.
 
-**S2.9 — Artwork cache (M).** *… so that grids stay fast and storage stays bounded.*
-- [ ] Display-size derivatives per role, content-addressed, `immutable` caching (4.6).
-- [ ] Orphaned files are swept weekly; the cache size shows in Settings.
+**S2.9 — Artwork cache (M).** ✅ Complete. *… so that grids stay fast and storage stays bounded.*
+- [x] Display-size derivatives per role, content-addressed, `immutable` caching (4.6).
+- [x] Orphaned files are swept weekly; the cache size shows in Settings.
 
 ### Epic P3 — Playback
 
 **P3.1 — SDR in cage (M).** *As a viewer I want films to start fast and play smoothly without leaving the interface.*
-- [ ] mpv `dmabuf-wayland` as a child with IPC; position and state stream to the UI over WebSocket.
+- [x] mpv `dmabuf-wayland` as a child with IPC; position and state stream to the UI over WebSocket.
 - [ ] Verified on neo: 4K60 HEVC, 1080p60 H.264 and a 1080p VP9 file. Records which software-decoded formats work with `dmabuf-wayland` and adds a `gpu-next` fallback where needed.
 
-**P3.2 — Resume and watched (S).** *… so that I pick up where I left off.*
-- [ ] Per 5.2; a resume prompt on Play; marking watched/unwatched from the UI.
+**P3.2 — Resume and watched (S).** ✅ Complete. *… so that I pick up where I left off.*
+- [x] Per 5.2; a resume prompt on Play; marking watched/unwatched from the UI.
 
-**P3.3 — Tracks, subtitles and OSD (M).** *… so that I can pick audio, subtitles and chapters with the remote.*
-- [ ] rpimc Lua OSD with theme colours; audio and subtitle selection with language defaults; subtitle delay; chapters.
-- [ ] Embedded ASS subtitles (common in anime) render correctly.
+**P3.3 — Tracks, subtitles and OSD (M).** ✅ Complete. *… so that I can pick audio, subtitles and chapters with the remote.*
+- [x] rpimc Lua OSD with theme colours; audio and subtitle selection with language defaults; subtitle delay; chapters.
+- [x] Embedded ASS subtitles (common in anime) render correctly.
 
 **P3.4 — Refresh-rate matching in cage (M).** *As a viewer I want 24p films without judder.*
-- [ ] Before SDR playback at 23.976, 24, 25 or 50 fps, switch cage's output with `wlr-output-management` to the matching 4K rate, and restore 60 Hz after.
+- [x] Before SDR playback at 23.976, 24, 25 or 50 fps, switch cage's output with `wlr-output-management` to the matching 4K rate, and restore 60 Hz after.
 - [ ] Verified by eye on neo with a 23.976 film; the UI is still correct after the switch back.
 
 **P3.5 — HDR handoff (M).** *As a viewer I want HDR films shown in HDR.*
-- [ ] Routing per 5.1 from the stored probe.
-- [ ] Stop cage → set `max bpc` 12 (no root needed once cage is gone) → patched mpv with `--drm-mode` from the probe → restart cage → UI restores focus.
+- [x] Routing per 5.1 from the stored probe.
+- [x] Stop cage → set `max bpc` 12 (no root needed once cage is gone) → patched mpv with `--drm-mode` from the probe → restart cage → UI restores focus.
 - [ ] Verified on neo: BT2020_RGB, 12-bit, matching rate in debugfs; 0 drops at 4K23.976 and 4K25; black gap ≤ 1.5 s each way.
 
-**P3.6 — Input during handoff (M).** *… so that the remote still works while the HDR film plays.*
-- [ ] The backend reads evdev keyboards, CEC and gamepads and drives mpv over IPC with the shared key map.
-- [ ] Cage is never running at the same time, so there is no double input.
+**P3.6 — Input during handoff (M).** ✅ Complete. *… so that the remote still works while the HDR film plays.*
+- [x] The backend reads evdev keyboards, CEC and gamepads and drives mpv over IPC with the shared key map.
+- [x] Cage is never running at the same time, so there is no double input.
 
-**P3.7 — HDR edge cases (M).**
-- [ ] HLG signalling checked on the TV, or HLG is routed to SDR tone mapping with a note.
-- [ ] Dolby Vision profile 5 is refused with an explanation; profile 8 plays its HDR10 layer.
-- [ ] Up next between two HDR episodes keeps mpv running, with no cage restart in between.
+**P3.7 — HDR edge cases (M).** ✅ Complete.
+- [x] HLG signalling checked on the TV, or HLG is routed to SDR tone mapping with a note.
+- [x] Dolby Vision profile 5 is refused with an explanation; profile 8 plays its HDR10 layer.
+- [x] Up next between two HDR episodes keeps mpv running, with no cage restart in between.
 
 **P3.8 — Audio (M).** *As a viewer I want sound through my TV or receiver.*
 - [ ] PCM stereo and 5.1 through PipeWire on HDMI in both routes.
 - [ ] Bitstreaming (AC-3, E-AC-3, DTS, TrueHD) is tested per format and documented; failures fall back to PCM. Atrium left this unverified.
+  The SDR Playback Audio and HDR Playback Audio fixtures from
+  `tools/make-fixtures.sh` each have labelled PCM stereo, PCM 5.1 and
+  per-format encoded tracks. The 5.1 tracks sound one channel per second,
+  starting at front left.
 
 ### Epic U4 — Screens
 
 All screens follow the Atrium handoff: tokens, the 72 px gutter, focus rings
 by `outline`, no shadows.
 
-**U4.1 — Movies (M).** Grid with sort (title, year, added, rating), filters
+**U4.1 — Movies (M).** ✅ Complete. Grid with sort (title, year, added, rating), filters
 (unwatched, genre, 4K, HDR), A–Z jump, virtualized rows, artwork placeholders
 while scraping.
 
-**U4.2 — Movie detail (M).** Hero backdrop with scrims and the clear logo,
+**U4.2 — Movie detail (M).** ✅ Complete. Hero backdrop with scrims and the clear logo,
 metadata row (year, runtime, certification, 4K/HDR pills), ratings, plot,
 cast, versions picker, Play / Resume / Restart, mark watched, fix match.
 
-**U4.3 — TV Shows (M).** Grid of series with unwatched-episode counts and
+**U4.3 — TV Shows (M).** ✅ Complete. Grid of series with unwatched-episode counts and
 "Next up" ordering.
 
-**U4.4 — Show detail and episodes (L).** Per the handoff's show-detail
+**U4.4 — Show detail and episodes (L).** ✅ Complete. Per the handoff's show-detail
 screen: season tabs, an episode list with stills, titles, plots and progress,
 the focused row in the accent surface, and specials last.
 
-**U4.5 — Anime (M).** The same as Shows, plus: titles in the preferred
+**U4.5 — Anime (M).** ✅ Complete. The same as Shows, plus: titles in the preferred
 language, airing badge and next-episode date, Series/Films filter, and
 AniList score.
 
-**U4.6 — Home (M).** Rows: Continue watching (mixed), Next up (shows and
+**U4.6 — Home (M).** ✅ Complete. Rows: Continue watching (mixed), Next up (shows and
 anime), Recently added (per section), and a featured hero.
 
-**U4.7 — Search (M).** On-screen D-pad keyboard; results across all three
+**U4.7 — Search (M).** ✅ Complete. On-screen D-pad keyboard; results across all three
 sections as you type; titles in any language for anime.
 
-**U4.8 — Settings (M).** Sources, scraper keys and preferences (language,
+**U4.8 — Settings (M).** ✅ Complete. Sources, scraper keys and preferences (language,
 anime title language, OMDb), playback (rate matching, HDR policy, audio),
 appearance (theme, accent), library maintenance (rescan, unmatched list,
 cache size), and About with attributions.
 
-**U4.9 — Typing keys from a phone (S).** *As an owner I don't want to type
+**U4.9 — Typing keys from a phone (S).** ✅ Complete. *As an owner I don't want to type
 an API key with a D-pad.* Settings shows a LAN URL and QR code for a small
 page where text fields can be filled from a phone. It is LAN-only and needs a
 code shown on the TV.
 
 ### Epic R5 — Reliability
 
-**R5.1 — Logs and diagnostics (S).** Structured logs to the journal; a
+**R5.1 — Logs and diagnostics (S).** ✅ Complete. Structured logs to the journal; a
 Settings page showing recent errors; `rpimc --diagnose` prints versions,
 mounts, display state and the scrape queue.
 
@@ -468,7 +476,20 @@ mounts, display state and the scrape queue.
 without a memory climb (Chromium and the backend measured hourly) or a
 display failure.
 
-**R5.3 — Backup (S).** Export and import of the database and settings
+With the kiosk service running, capture a baseline and hourly RSS samples
+while browsing, playing SDR and HDR, and leaving the menu idle:
+
+```sh
+mkdir -p results
+ssh neo.local 'sudo -n python3 -u -' < tools/soak.py > results/soak.jsonl
+```
+
+Review the completed run for memory growth, successful returns to the menu,
+and any display failures observed on the TV or recorded by the collector.
+Chromium RSS is the sum across its processes. During HDR handoff a sample
+can have no Chromium RSS because cage is stopped.
+
+**R5.3 — Backup (S).** ✅ Complete. Export and import of the database and settings
 (secrets excluded) as one file.
 
 ---
@@ -484,6 +505,12 @@ display failure.
 | Scan of 1,000 movies over NFS (no scraping) | ≤ 2 min |
 | First full scrape of 1,000 movies | ≤ 10 min |
 | Backend RSS | ≤ 150 MB |
+
+Run `tools/make-fixtures.sh` on the development machine to generate the
+playback fixtures under `spike/fixtures/clips`. The set includes 4K60 SDR
+HEVC, 1080p60 H.264 and VP9, 23.976 fps SDR, and 23.976 and 25 fps HDR10.
+The 30-second clips give mpv time to settle before measuring drops. The
+audio fixtures carry the same test tracks on both playback routes.
 
 ---
 
@@ -775,3 +802,104 @@ key); collection folders ("Mobile Suit Gundam Complete Collection",
 "Studio Ghibli") merge into one series until matched or split by
 series.json; anime films (Akira) show as one-episode series until AniList
 says they are films.
+
+### Plan audit — 2026-12-26
+
+- F0.1: the production bundle served from Rust and the Vite dev server both
+  worked on macOS, including the development WebSocket proxy. The same Play
+  API started desktop mpv in a window. The most recent upstream CI run
+  passed Rust, web and Pi cross-build.
+- S2.1 and S2.7: the fixture recorder is available as `tools/record-fixtures`,
+  pauses stay provider-specific, and OMDb reserves its configured allowance
+  in SQLite before sending requests. The live TMDB corpus still needs a key
+  and recorded responses. The recorder stages raw responses in a temporary
+  directory and publishes only scoring fields. The strict replay command
+  reports missing recordings as a failure.
+- U4.1 and U4.3–U4.7: the movie grid has rating sort, genre filter and A–Z
+  jump. Home brings movies and episodes together and Search uses the D-pad
+  keyboard or physical text input, including AniList's title aliases.
+  Browser checks covered Home, keyboard search in Latin and Japanese
+  scripts, restoring the detail page after a reload, and A–Z jump.
+- `neo.local` did not resolve from the development machine during this
+  audit, and its last known address was unreachable. Prior Pi measurements
+  are listed above. The hardware criteria without a recorded pass remain open.
+
+- L1.1 and L1.4: Settings adds folders and shows scan health. Filesystem
+  notifications rescan local sources, and scheduled network scans continue.
+  Verified source management, sidecar updates and artwork through the local API.
+- S2.2 and S2.4–S2.6: movie and season NFOs work offline, `series.json` stable
+  IDs survive folder renames, TMDB episode groups support alternate order,
+  and files covering a range link every episode. AniList season folders and
+  explicit season pins drive mapping. The twenty-series fixture uses
+  Fribb IDs, AniList counts and dates, and TMDB season counts. It includes a
+  split-cour offset corrected by air date, and rejects a conflicting date.
+- S2.8–S2.9 and U4.8–U4.9: Settings exposes unmatched titles, cache size,
+  playback and metadata preferences, and one-time phone pairing. Artwork
+  redirects to content-addressed URLs with immutable caching. A weekly sweep
+  is persisted in SQLite. Settings writes provider keys to the separate
+  secrets file with mode 0600. Scraper and player preferences apply at restart.
+- R5.1 and R5.3: `rpimc --diagnose` reports the display, mounts, versions and
+  scrape queues. Settings shows recent warnings and errors. `rpimc backup
+  export <archive>` creates one archive containing the SQLite snapshot and
+  config. `rpimc backup import <archive>` restores to the selected config
+  and database paths while rpimc is stopped. Verified against an isolated
+  library, including the live-library lock and SQLite integrity check.
+
+- F0.6: the HTTP listener serves the kiosk entry point before cage launches.
+  The loopback listener stays available while a configured LAN address is
+  absent. The installer includes the system CA bundle required by the HTTP
+  client. Integration tests exercise a delayed UI build, cage restart after
+  a browser exit, the UI readiness report and SIGTERM shutdown. Power-on
+  timing and console recovery still need neo.
+- Playback: the Pi cross-build includes evdev input during handoff, a shared
+  mpv key map, a D-pad track and chapter menu, a software-codec Wayland
+  output, SDR refresh-rate matching, and an HLG-to-SDR route. The HDR route
+  selects the HDR10 base layer for Dolby Vision 8.1. Schema v17 refreshes
+  stored profile 8 probes to identify the SDR and HLG base layers as well.
+  The updated HDR mpv patch takes the next episode's DRM mode from the
+  playlist and reinitializes video output in the same process when it
+  changes. An existing Pi install needs `tools/deploy.sh --install` to
+  rebuild its HDR player for per-episode HDMI refresh changes.
+- P3.7: a headless run with real mpv refused a generated Dolby Vision 5
+  clip before launch, then played generated 25 and 23.976 fps Dolby Vision
+  8.1 episodes in one process. Both reported BT.2020 non-constant luminance
+  and PQ after filtering. HDMI mode switching and black gaps on neo are
+  covered by P3.5.
+- Local fixture verification covered all eight playback clips. ffprobe
+  confirmed their codecs, sizes, rates and HDR10 metadata. Decoding the
+  six audio tracks confirmed the expected stereo and 5.1 channel order
+  for PCM and each encoded format. A local scan indexed eight distinct
+  titles, including each audio fixture. HDMI playback remains an on-device
+  check.
+- R5.2: `tools/soak.py` samples the running service and checks its health
+  and journal. An ARM64 Linux systemd fixture exercised hourly sampling
+  at a shorter interval, SDR and HDR playback events, a compositor handoff,
+  and reporting a display failure. It counted a renderer with a renamed
+  process name, and the event parser recognized an actual rpimc playback
+  on the desktop. The eight-hour run still needs neo.
+- Network sources: the Linux helper supports an unprivileged `xs mount
+  --serve-only` loopback export from `[[shares.xsync]]`. rpimc keeps the xs
+  stdin pipe open for the lifetime of the mount and unmounts before closing
+  it. A timed stat and bounded walk protect the scanner from stale mounts.
+  Verified on ARM64 Linux with NFS 4.2, SMB 3.1.1 and the real xsync NFSv3
+  loopback server against a local fixture endpoint. rpimc scanned all
+  three sources, read a UTF-8 filename through SMB, and removed its xsync
+  mount on SIGTERM. The helper rejected a public NFS address, and the
+  NFS and SMB mounts rejected writes.
+- HDMI audio can request AC-3, E-AC-3, DTS or TrueHD passthrough. mpv's
+  [audio negotiation](https://github.com/mpv-player/mpv/blob/master/player/audio.c)
+  retries PCM when the sink rejects passthrough. HDMI PCM and passthrough
+  measurements still need the Pi and its TV or receiver.
+
+- P3.3: played a synthetic MKV on desktop mpv and verified the embedded ASS
+  subtitle rendered alongside the themed D-pad menu. The menu exposed
+  audio, subtitle, subtitle delay and chapter controls.
+
+- P3.2: desktop playback saved and restored a position above 30 seconds,
+  marked a film watched as the credits chapter began, and marked both
+  episodes from a single range file watched before advancing to the next
+  episode in the same mpv process.
+- Final local checks passed for Rust formatting, Clippy, the Rust suite,
+  the web build and 22 web tests, and the ARM64 Pi cross-build. Desktop
+  browser and mpv smoke checks passed. The TMDB movie corpus was skipped
+  because recorded responses are absent.

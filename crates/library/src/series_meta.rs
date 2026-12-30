@@ -16,6 +16,8 @@ use crate::{Library, SourceKind, art};
 /// Series metadata from one source; `None` leaves a field alone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SeriesMetadata {
+    pub alternate_titles: Option<Vec<String>>,
+    pub cast: Option<Vec<crate::CastEntry>>,
     pub tmdb_id: Option<u64>,
     pub anilist_id: Option<u64>,
     pub imdb_id: Option<String>,
@@ -78,14 +80,14 @@ impl Library {
             )
             .context("no such series")?;
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT e.season FROM episode e JOIN file f ON f.episode_id = e.id
+            "SELECT DISTINCT e.season FROM episode e JOIN episode_media f ON f.episode_id = e.id
              WHERE e.series_id = ?1 AND f.missing = 0 AND e.season IS NOT NULL ORDER BY e.season",
         )?;
         let seasons = stmt
             .query_map([series_id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let episodes = conn.query_row(
-            "SELECT COUNT(DISTINCT e.id) FROM episode e JOIN file f ON f.episode_id = e.id
+            "SELECT COUNT(DISTINCT e.id) FROM episode e JOIN episode_media f ON f.episode_id = e.id
              WHERE e.series_id = ?1 AND f.missing = 0",
             [series_id],
             |r| r.get(0),
@@ -211,6 +213,12 @@ impl Library {
         if let Some(g) = &meta.genres {
             set("genres", &serde_json::to_string(g)?)?;
         }
+        if let Some(titles) = &meta.alternate_titles {
+            set("alternate_titles", &serde_json::to_string(titles)?)?;
+        }
+        if let Some(cast) = &meta.cast {
+            set("cast_json", &serde_json::to_string(cast)?)?;
+        }
         if let Some(sc) = meta.score {
             set("score", &sc)?;
         }
@@ -255,8 +263,8 @@ impl Library {
         let mut described = 0;
         for e in episodes {
             let mut n = tx.execute(
-                "UPDATE episode SET title = IIF(local, title, COALESCE(?4, title)),
-                     overview = IIF(local, overview, COALESCE(?5, overview)),
+                "UPDATE episode SET title = IIF(local & 1, title, COALESCE(?4, title)),
+                     overview = IIF(local & 2, overview, COALESCE(?5, overview)),
                      air_date = COALESCE(air_date, ?6), still_url = COALESCE(?7, still_url),
                      runtime_min = COALESCE(?8, runtime_min)
                  WHERE series_id = ?1 AND season = ?2 AND episode = ?3",
@@ -275,8 +283,8 @@ impl Library {
                 && let Some(date) = &e.air_date
             {
                 n = tx.execute(
-                    "UPDATE episode SET title = IIF(local, title, COALESCE(?3, title)),
-                         overview = IIF(local, overview, COALESCE(?4, overview)),
+                    "UPDATE episode SET title = IIF(local & 1, title, COALESCE(?3, title)),
+                         overview = IIF(local & 2, overview, COALESCE(?4, overview)),
                          still_url = COALESCE(?5, still_url), runtime_min = COALESCE(?6, runtime_min),
                          season = COALESCE(season, ?7), episode = COALESCE(episode, ?8)
                      WHERE series_id = ?1 AND air_date = ?2 AND episode IS NULL",
@@ -358,8 +366,31 @@ impl Library {
     ) -> Result<()> {
         self.db.lock().execute(
             "UPDATE episode SET title = COALESCE(?2, title), overview = COALESCE(?3, overview),
-                 air_date = COALESCE(?4, air_date), local = 1 WHERE id = ?1",
-            params![episode_id, title, plot, aired],
+                 air_date = COALESCE(?4, air_date), local = local | ?5 WHERE id = ?1",
+            params![
+                episode_id,
+                title,
+                plot,
+                aired,
+                i64::from(title.is_some())
+                    | (i64::from(plot.is_some()) << 1)
+                    | (i64::from(aired.is_some()) << 2)
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn apply_local_season(
+        &self,
+        series_id: i64,
+        season: u32,
+        title: Option<&str>,
+        overview: Option<&str>,
+    ) -> Result<()> {
+        self.db.lock().execute(
+            "INSERT INTO local_season (series_id, season, title, overview) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(series_id, season) DO UPDATE SET title = COALESCE(excluded.title, title), overview = COALESCE(excluded.overview, overview)",
+            params![series_id, season, title, overview],
         )?;
         Ok(())
     }
@@ -368,8 +399,8 @@ impl Library {
     pub fn series_files(&self, series_id: i64) -> Result<Vec<(i64, PathBuf)>> {
         let conn = self.db.lock();
         let mut stmt = conn.prepare(
-            "SELECT f.episode_id, f.path FROM file f JOIN episode e ON e.id = f.episode_id
-             WHERE e.series_id = ?1 AND f.missing = 0 ORDER BY f.path",
+            "SELECT f.episode_id, f.path FROM episode_media f JOIN episode e ON e.id = f.episode_id
+             WHERE e.series_id = ?1 AND f.missing = 0 ORDER BY f.path, e.season, e.episode",
         )?;
         let rows = stmt.query_map([series_id], |r| {
             Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
@@ -567,6 +598,11 @@ fn merge_series(tx: &rusqlite::Transaction<'_>, from: i64, into: i64) -> Result<
             params![episode, twin],
         )?;
         tx.execute(
+            "INSERT OR IGNORE INTO episode_file_link (file_id, episode_id)
+             SELECT file_id, ?2 FROM episode_file_link WHERE episode_id = ?1",
+            params![episode, twin],
+        )?;
+        tx.execute(
             "INSERT INTO episode_playstate (episode_id, position_s, duration_s, watched, play_count, last_played)
              SELECT ?2, position_s, duration_s, watched, play_count, last_played FROM episode_playstate WHERE episode_id = ?1
              ON CONFLICT(episode_id) DO UPDATE SET
@@ -584,6 +620,12 @@ fn merge_series(tx: &rusqlite::Transaction<'_>, from: i64, into: i64) -> Result<
     }
     tx.execute(
         "UPDATE OR REPLACE episode_alias SET series_id = ?2 WHERE series_id = ?1",
+        params![from, into],
+    )?;
+    tx.execute(
+        "INSERT INTO local_season (series_id, season, title, overview)
+         SELECT ?2, season, title, overview FROM local_season WHERE series_id = ?1
+         ON CONFLICT(series_id, season) DO UPDATE SET title = COALESCE(title, excluded.title), overview = COALESCE(overview, excluded.overview)",
         params![from, into],
     )?;
     tx.execute(

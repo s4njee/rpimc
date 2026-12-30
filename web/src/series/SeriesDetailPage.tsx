@@ -1,11 +1,12 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
-import { api, subscribe } from '../api/client';
+import { For, Show, batch, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { ApiError, api, subscribe } from '../api/client';
 import type { EpisodeEntry } from '../api/generated/EpisodeEntry';
 import type { SeriesCandidate } from '../api/generated/SeriesCandidate';
 import type { SeriesDetail } from '../api/generated/SeriesDetail';
 import { FixMatchDialog } from '../movies/FixMatchDialog';
 import { clock } from '../movies/model';
 import { nav, onBack, onFocus, pushTrap, toast } from '../ui';
+import { nearbyIndex, storedView } from '../viewState';
 
 /** Resume points nearer the start than this are not offered (as the player). */
 const MIN_RESUME_S = 30;
@@ -69,16 +70,24 @@ export function airing(d: Pick<SeriesDetail, 'next_episode' | 'next_airing_at'>,
  * Episode rows are windowed, so a 1,000-episode anime costs what a short
  * season does.
  */
-export function SeriesDetailPage(props: { id: number; onClose: () => void; onMoved: (id: number) => void }) {
+type EpisodePlace = { season: number | null; episodeId?: number; index: number };
+
+export function SeriesDetailPage(props: { id: number; onPlay: (episodeId: number, fromStart: boolean) => void; episodeId?: number; restorePlace?: boolean; fixMatch?: boolean; onClose: () => void; onMoved: (id: number) => void }) {
   const [detail, setDetail] = createSignal<SeriesDetail | null>(null);
-  const [fixing, setFixing] = createSignal(false);
+  const [fixing, setFixing] = createSignal(!!props.fixMatch);
+  const [actionsId, setActionsId] = createSignal<number>();
   const [seasonIndex, setSeasonIndex] = createSignal(0);
   const [focusIndex, setFocusIndex] = createSignal(0);
+  const [place, setPlace] = storedView<EpisodePlace | null>(`series.${props.id}`, null);
+  const [loadError, setLoadError] = createSignal(false);
   let list!: HTMLDivElement;
   let page!: HTMLDivElement;
+  let request = 0;
 
   const season = createMemo(() => detail()?.seasons[seasonIndex()] ?? null);
   const episodes = createMemo(() => season()?.episodes ?? []);
+  const episodeIndexes = createMemo(() => new Map(episodes().map((episode, index) => [episode.id, index])));
+  const actionsEpisode = createMemo(() => episodes().find((episode) => episode.id === actionsId()));
   const span = createMemo(() => {
     const start = Math.max(0, focusIndex() - OVERSCAN);
     return { start, end: Math.min(episodes().length, focusIndex() + VISIBLE_ROWS + OVERSCAN) };
@@ -86,33 +95,64 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
   const offset = () => Math.max(0, Math.min(focusIndex() - 1, episodes().length - VISIBLE_ROWS)) * ROW_STEP;
 
   function focusRow(i: number) {
-    queueMicrotask(() => nav.focus(list?.querySelector<HTMLElement>(`.episode[data-index="${i}"]`) ?? undefined));
+    queueMicrotask(() => {
+      if (!page.isConnected) return;
+      nav.focus(list?.querySelector<HTMLElement>(`.episode[data-index="${i}"]`)
+        ?? page.querySelector<HTMLElement>('.season-chip.active, .series-actions .chip'));
+    });
   }
 
-  async function load(first: boolean) {
+  function remember() {
+    const selected = season();
+    if (selected) setPlace({
+      season: selected.season,
+      episodeId: selected.episodes[focusIndex()]?.id,
+      index: focusIndex(),
+    });
+  }
+
+  async function load() {
+    const id = ++request;
     try {
       const d = await api.seriesDetail(props.id);
-      setDetail(d);
-      if (first) {
-        // Open on the season and episode to watch next.
-        const at = d.seasons.findIndex((s) => s.episodes.some((e) => e.id === d.next_up));
-        const s = Math.max(0, at);
-        const e = Math.max(0, d.seasons[s]?.episodes.findIndex((e) => e.id === d.next_up) ?? 0);
-        setSeasonIndex(s);
-        setFocusIndex(e);
-        focusRow(e);
-      }
-    } catch {
-      props.onClose();
+      if (id !== request) return;
+      const focused = nav.current;
+      const first = detail() === null;
+      const saved = place();
+      const openingEpisode = first && (!props.restorePlace || !saved) ? props.episodeId : undefined;
+      const seasonFor = (episodeId: number | null | undefined) =>
+        d.seasons.findIndex((entry) => entry.episodes.some((episode) => episode.id === episodeId));
+      const explicit = seasonFor(openingEpisode);
+      const wanted = explicit >= 0 ? openingEpisode : saved ? saved.episodeId : d.next_up;
+      const withEpisode = seasonFor(wanted);
+      const savedSeason = saved ? d.seasons.findIndex((entry) => entry.season === saved.season) : -1;
+      const at = withEpisode >= 0 ? withEpisode : savedSeason >= 0 ? savedSeason : Math.max(0, Math.min(seasonIndex(), d.seasons.length - 1));
+      const index = nearbyIndex(d.seasons[at]?.episodes ?? [], (episode) => episode.id === wanted, saved?.index ?? 0);
+      const row = focused?.classList.contains('episode');
+      batch(() => {
+        setDetail(d);
+        setSeasonIndex(at);
+        setFocusIndex(Math.max(index, 0));
+        setLoadError(false);
+        if (actionsId() !== undefined && !actionsEpisode()) setActionsId(undefined);
+        remember();
+      });
+      const lostRow = row && nav.current === focused && !nav.available(focused);
+      const lostMenu = focused?.closest('[data-region="episode-actions"]') && actionsId() === undefined;
+      if (!fixing() && (first || lostRow || lostMenu)) focusRow(index);
+
+    } catch (error) {
+      if (id !== request) return;
+      if (error instanceof ApiError && error.status === 404) props.onClose();
+      else setLoadError(true);
     }
   }
 
-  async function play(e: EpisodeEntry) {
-    const resume = !e.watched && e.position_s >= MIN_RESUME_S;
+  async function toggleWatched(e: EpisodeEntry) {
     try {
-      await api.playEpisode(e.id, !resume);
-    } catch (err) {
-      toast(`Can't play: ${(err as Error).message}`, 6000);
+      await api.setEpisodeWatched(e.id, !e.watched);
+    } catch (error) {
+      toast((error as Error).message);
     }
   }
 
@@ -128,20 +168,24 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
   function chooseSeason(i: number) {
     setSeasonIndex(i);
     setFocusIndex(0);
+    remember();
   }
 
   onMount(() => {
     const popTrap = pushTrap('detail');
-    void load(true);
+    void load();
     let timer = 0;
     const unsubscribe = subscribe((e) => {
       if (e.type === 'library') {
         clearTimeout(timer);
-        timer = window.setTimeout(() => load(false), 400);
+        timer = window.setTimeout(load, 400);
       }
-    });
+    }, load);
     const stopFocus = onFocus((el) => {
-      if (el.classList.contains('episode')) setFocusIndex(Number(el.dataset.index));
+      if (list?.contains(el) && el.classList.contains('episode')) {
+        setFocusIndex(Number(el.dataset.index));
+        remember();
+      }
     });
     const stopBack = onBack(() => {
       if (fixing()) return false;
@@ -154,6 +198,7 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
       stopFocus();
       stopBack();
       clearTimeout(timer);
+      request++;
     });
   });
 
@@ -171,7 +216,14 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
 
   return (
     <div class="detail series-detail" data-region="detail" ref={page}>
-      <Show when={detail()}>
+      <Show when={detail()} fallback={
+        <Show when={loadError()}>
+          <div class="detail-body">
+            <p>Couldn’t load the show.</p>
+            <button type="button" class="button" data-focusable onClick={() => void load()} on:activate={() => void load()}>Retry</button>
+          </div>
+        </Show>
+      }>
         {(d) => (
           <>
             <Show when={d().has_backdrop}>
@@ -187,7 +239,9 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
               </div>
 
               <div class="series-title-block">
-                <h1 class="detail-title">{d().card.title}</h1>
+                <Show when={d().has_logo} fallback={<h1 class="detail-title">{d().card.title}</h1>}>
+                  <img class="detail-logo" src={api.seriesLogoUrl(props.id)} alt={d().card.title} />
+                </Show>
                 <div class="detail-meta">
                   <For each={meta(d())}>{(m) => <span>{m}</span>}</For>
                   <Show when={d().card.unwatched > 0}>
@@ -204,20 +258,27 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
                   </div>
                 </Show>
                 <Show when={d().overview}>{(o) => <p class="series-overview">{o()}</p>}</Show>
+                <Show when={d().cast.length > 0}>
+                  <p class="series-overview">Cast · {d().cast.slice(0, 5).map((member) => member.name).join(', ')}</p>
+                </Show>
               </div>
 
               <div class="season-chips">
-                <Show when={d().seasons.length > 1}>
+                  <Show when={d().seasons.length > 0}>
                   <span class="season-label">Season</span>
-                  <For each={d().seasons}>
-                    {(s, i) => (
+                  <For each={d().seasons.map((entry) => entry.season)}>
+                    {(number, i) => (
                       <div
                         class="chip season-chip"
                         classList={{ active: seasonIndex() === i() }}
                         data-focusable
+                        onClick={(event) => {
+                          nav.focus(event.currentTarget);
+                          chooseSeason(i());
+                        }}
                         on:activate={() => chooseSeason(i())}
                       >
-                        {s.season === null ? 'All' : s.season === 0 ? 'Specials' : s.season}
+                        {d().seasons[i()]?.title ?? (number === null ? 'All' : number === 0 ? 'Specials' : number)}
                       </div>
                     )}
                   </For>
@@ -232,6 +293,8 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
                 </div>
               </div>
 
+              <Show when={season()?.overview}>{(overview) => <p class="season-overview">{overview()}</p>}</Show>
+
               <div class="episode-viewport">
                 <div
                   class="episode-list"
@@ -239,54 +302,60 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
                   style={{ height: `${episodes().length * ROW_STEP}px`, transform: `translate3d(0, ${-offset()}px, 0)` }}
                   on:togglewatched={(ev: Event) => {
                     const row = (ev.target as HTMLElement).closest<HTMLElement>('.episode');
-                    const e = episodes()[Number(row?.dataset.index)];
-                    if (e) void api.setEpisodeWatched(e.id, !e.watched);
+                    const e = episodes().find((episode) => episode.id === Number(row?.dataset.id));
+                    if (e) void toggleWatched(e);
                   }}
                 >
-                  <For each={episodes().slice(span().start, span().end)}>
-                    {(e) => {
-                      const index = () => episodes().indexOf(e);
-                      const resumeAt = () => (!e.watched && e.position_s >= MIN_RESUME_S ? e.position_s : null);
+                  <For each={episodes().slice(span().start, span().end).map((episode) => episode.id)}>
+                    {(id) => {
+                      const initial = episodes().find((episode) => episode.id === id)!;
+                      const index = () => episodeIndexes().get(id) ?? -1;
+                      const e = () => episodes()[index()] ?? initial;
+                      const resumeAt = () => (!e().watched && e().position_s >= MIN_RESUME_S ? e().position_s : null);
+                      const runtime = () => {
+                        const duration = e().duration_s;
+                        const resume = resumeAt();
+                        if (duration && resume) return `${minutes(duration - resume)} left`;
+                        if (duration) return minutes(duration);
+                        return e().runtime_min ? `${e().runtime_min}m` : '';
+                      };
                       return (
                         <div
                           class="episode"
-                          classList={{ watched: e.watched }}
+                          classList={{ watched: e().watched }}
                           data-focusable
+                          data-action="Episode actions"
+                          data-id={id}
                           data-index={index()}
                           style={{ top: `${index() * ROW_STEP}px` }}
-                          on:activate={() => void play(e)}
+                          on:activate={() => setActionsId(id)}
                         >
                           <div class="still">
-                            <Show when={e.has_still}>
-                              <img src={api.episodeStillUrl(e.id)} alt="" decoding="async" />
+                            <Show when={e().has_still}>
+                              <img src={api.episodeStillUrl(e().id)} alt="" decoding="async" />
                             </Show>
-                            <Show when={resumeAt() && e.duration_s}>
+                            <Show when={resumeAt() && e().duration_s}>
                               <div class="progress">
-                                <div style={{ width: `${(100 * e.position_s) / e.duration_s!}%` }} />
+                                <div style={{ width: `${(100 * e().position_s) / e().duration_s!}%` }} />
                               </div>
                             </Show>
-                            <Show when={e.watched}>
+                            <Show when={e().watched}>
                               <div class="watched-mark">✓</div>
                             </Show>
                           </div>
                           <div class="episode-text">
                             <div class="episode-head">
-                              <span class="code">{episodeCode(e)}</span>
-                              <span class="episode-title">{e.title ?? ''}</span>
+                              <span class="code">{episodeCode(e())}</span>
+                              <span class="episode-title">{e().title ?? ''}</span>
                             </div>
-                            <Show when={e.overview}>{(o) => <p class="episode-overview">{o()}</p>}</Show>
+                            <Show when={e().overview} fallback={<Show when={d().kind === 'anime' && e().runtime_min === null && !e().has_still}><p class="episode-overview">Episode details unavailable</p></Show>}>
+                              {(o) => <p class="episode-overview">{o()}</p>}
+                            </Show>
                           </div>
                           <div class="episode-right">
-                            <span class="runtime">
-                              {resumeAt() && e.duration_s
-                                ? `${minutes(e.duration_s - resumeAt()!)} left`
-                                : e.duration_s
-                                  ? minutes(e.duration_s)
-                                  : e.runtime_min
-                                    ? `${e.runtime_min}m`
-                                    : ''}
-                            </span>
-                            <span class="episode-action">{resumeAt() ? `▶ Resume ${clock(resumeAt()!)}` : '▶ Play'}</span>
+                            <Show when={e().hdr === 'hlg' || e().hdr === 'dv8.4'}><span class="runtime">HLG · tone mapped to SDR</span></Show>
+                            <span class="runtime">{runtime()}</span>
+                            <span class="episode-action">Actions</span>
                           </div>
                         </div>
                       );
@@ -295,6 +364,15 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
                 </div>
               </div>
             </div>
+            <Show when={actionsEpisode()}>
+              {(e) => <EpisodeActions episode={e()} close={(choice) => {
+                const episode = e();
+                setActionsId(undefined);
+                focusRow(focusIndex());
+                if (choice === 'watched') void toggleWatched(episode);
+                else if (choice !== 'cancel') props.onPlay(episode.id, choice === 'start');
+              }} />}
+            </Show>
             <Show when={fixing()}>
               <FixMatchDialog
                 heading={d().kind === 'anime' ? 'Which anime is this?' : 'Which show is this?'}
@@ -312,7 +390,7 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
                 onClose={(movedTo) => {
                   setFixing(false);
                   if (movedTo !== null && movedTo !== props.id) return props.onMoved(movedTo);
-                  void load(false);
+                  void load();
                   queueMicrotask(() => nav.focus(page.querySelector<HTMLElement>('.series-actions .chip') ?? undefined));
                 }}
               />
@@ -320,6 +398,34 @@ export function SeriesDetailPage(props: { id: number; onClose: () => void; onMov
           </>
         )}
       </Show>
+    </div>
+  );
+}
+
+function EpisodeActions(props: { episode: EpisodeEntry; close: (choice: 'resume' | 'start' | 'watched' | 'cancel') => void }) {
+  const canResume = () => !props.episode.watched && props.episode.position_s >= MIN_RESUME_S;
+  const play = () => props.close(canResume() ? 'resume' : 'start');
+  const restart = () => props.close('start');
+  const watched = () => props.close('watched');
+  let defaultButton!: HTMLButtonElement;
+  onMount(() => {
+    const untrap = pushTrap('episode-actions');
+    const back = onBack(() => { props.close('cancel'); return true; });
+    nav.focus(defaultButton);
+    onCleanup(() => { back(); untrap(); });
+  });
+  return (
+    <div class="resume-shade">
+      <div class="resume-dialog" role="dialog" aria-modal="true" aria-label="Episode actions" data-region="episode-actions">
+        <h2>{props.episode.title || episodeCode(props.episode) || 'Episode'}</h2>
+        <button type="button" class="button primary" data-focusable ref={defaultButton} onClick={play} on:activate={play}>
+          {canResume() ? `Resume at ${clock(props.episode.position_s)}` : 'Play'}
+        </button>
+        <Show when={canResume()}>
+          <button type="button" class="button" data-focusable onClick={restart} on:activate={restart}>Start over</button>
+        </Show>
+        <button type="button" class="button" data-focusable onClick={watched} on:activate={watched}>{props.episode.watched ? 'Mark unwatched' : 'Mark watched'}</button>
+      </div>
     </div>
   );
 }

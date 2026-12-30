@@ -15,6 +15,7 @@ const card = (id: number, title: string, extra: Partial<SeriesCard> = {}): Serie
   episodes: 12,
   unwatched: 12,
   last_played: null,
+  alternate_titles: [],
   ...extra,
 });
 

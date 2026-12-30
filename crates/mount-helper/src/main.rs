@@ -12,6 +12,7 @@
 //! mount point on success. No shell is involved and the environment is
 //! cleared before `mount` runs.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -32,9 +33,10 @@ fn main() -> ExitCode {
         match args.as_slice() {
             ["mount", "nfs", host, path] => mount_nfs(host, path),
             ["mount", "smb", host, share] => mount_smb(host, share),
+            ["mount", "xsync", slug, port] => mount_xsync(slug, port),
             ["unmount", target] => unmount(target),
             _ => Err(
-                "usage: rpimc-mount mount nfs|smb <host> <path|share> | unmount <mount-point>"
+                "usage: rpimc-mount mount nfs|smb <host> <path|share> | mount xsync <name> <port> | unmount <mount-point>"
                     .into(),
             ),
         }
@@ -49,6 +51,20 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn mount_xsync(name: &str, port: &str) -> Result<String, String> {
+    let port = port
+        .parse::<u16>()
+        .ok()
+        .filter(|&port| port >= 1024)
+        .ok_or_else(|| "xsync requires an unprivileged loopback port".to_string())?;
+    let target = format!("{}/xsync/{name}", check::MOUNT_ROOT);
+    let target = check::our_mount_point(&target)?;
+    let options = format!(
+        "{NFS_OPTIONS},nfsvers=3,tcp,port={port},mountport={port},nolock,noresvport,rsize=1048576,wsize=1048576"
+    );
+    run_mount("nfs", &options, "127.0.0.1:/", target)
 }
 
 /// The source mounted at `target`, if anything is (from mountinfo).
@@ -67,7 +83,7 @@ fn run_mount(fstype: &str, options: &str, source: &str, target: &str) -> Result<
         Some(s) => return Err(format!("{target} already has {s} mounted")),
         None => {}
     }
-    std::fs::create_dir_all(target).map_err(|e| format!("creating {target}: {e}"))?;
+    ensure_mount_directory(Path::new(target))?;
     let out = Command::new(MOUNT)
         .env_clear()
         .env("PATH", PATH)
@@ -84,6 +100,28 @@ fn run_mount(fstype: &str, options: &str, source: &str, target: &str) -> Result<
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
+}
+
+/// Traverse only root-controlled directories when preparing a mount point.
+fn ensure_mount_directory(target: &Path) -> Result<(), String> {
+    let mut path = std::path::PathBuf::from("/");
+    for part in target.iter().skip(1) {
+        path.push(part);
+        match std::fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("creating {}: {error}", path.display())),
+        }
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|error| format!("checking {}: {error}", path.display()))?;
+        if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+            return Err(format!(
+                "{} is not a root-controlled mount directory",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn mount_nfs(host: &str, path: &str) -> Result<String, String> {

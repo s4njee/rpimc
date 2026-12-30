@@ -36,7 +36,9 @@ async fn apply_local(
     let (local, kind) = blocking(lib, move |l| {
         let folders = l.series_folders(series_id)?;
         Ok((
-            local_series::read(&folders),
+            local_series::read_with(&folders, |path| {
+                String::from_utf8(l.vfs().read(path).ok()?).ok()
+            }),
             l.series_query(series_id)?.kind,
         ))
     })
@@ -74,11 +76,31 @@ impl Scraper {
         let (series_id, local) = apply_local(self, series_id).await?;
         let (episodes, kind) = blocking(lib, move |l| {
             let mut described = HashSet::new();
+            let mut nfo_paths = HashSet::new();
+            let mut season_folders = HashSet::new();
+            let seasons: HashMap<_, _> = l
+                .series_episodes(series_id)?
+                .into_iter()
+                .map(|(id, season, episode)| (id, (season, episode)))
+                .collect();
             for (episode, path) in l.series_files(series_id)? {
-                if described.contains(&episode) {
-                    continue;
+                let (season, number) = seasons.get(&episode).copied().unwrap_or_default();
+                let primary = nfo_paths.insert(path.clone());
+                if let Some(parent) = path.parent()
+                    && season_folders.insert(parent.to_path_buf())
+                    && let Ok(raw) = l.vfs().read(&parent.join("season.nfo"))
+                    && let Ok(text) = std::str::from_utf8(&raw)
+                    && let Some((number, title, plot)) = local_series::parse_season_nfo(text)
+                    && let Some(number) = number.or(season)
+                {
+                    l.apply_local_season(series_id, number, title.as_deref(), plot.as_deref())?;
                 }
-                if let Some(e) = local_series::read_episode(&path) {
+                if !described.contains(&episode)
+                    && let Ok(bytes) = l.vfs().read(&path.with_extension("nfo"))
+                    && let Ok(text) = std::str::from_utf8(&bytes)
+                    && let Some(e) =
+                        local_series::parse_episode_nfo_for(text, season, number, primary)
+                {
                     l.apply_local_episode(
                         episode,
                         e.title.as_deref(),
@@ -119,9 +141,40 @@ impl Scraper {
         let query = blocking(lib, move |l| l.series_query(series_id))
             .await
             .map_err(local_err)?;
+        let release_season = if query.seasons.len() == 1 && query.seasons[0] > 1 {
+            let season = query.seasons[0];
+            blocking(lib, move |l| {
+                Ok(l.series_folders(series_id)?
+                    .iter()
+                    .any(|folder| {
+                        folder
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .and_then(rpimc_library::episodes::season_in_name)
+                            == Some(season)
+                    })
+                    .then_some(season))
+            })
+            .await
+            .map_err(local_err)?
+        } else {
+            None
+        };
         let media = match query.anilist_id {
             Some(id) => anilist.media(id).await?,
             None => {
+                if let Some(season) = release_season {
+                    let title = format!("{} Season {season}", query.title);
+                    let mut candidates = anilist.search(&title).await?;
+                    candidates.retain(|m| !m.is_film());
+                    if let Some(index) =
+                        rpimc_scrape::anilist::decide(&title, query.year, &candidates)
+                    {
+                        return self
+                            .store_anime_match(series_id, candidates.swap_remove(index))
+                            .await;
+                    }
+                }
                 let mut found = anilist.search(&query.title).await?;
                 // AniList finds nothing for "Erased - Boku dake ga Inai
                 // Machi"; its first half finds the entry `decide` checks
@@ -147,6 +200,11 @@ impl Scraper {
                 }
             }
         };
+        self.store_anime_match(series_id, media).await
+    }
+
+    async fn store_anime_match(&self, series_id: i64, media: Media) -> Result<(), ProviderError> {
+        let lib = &self.library;
         let meta = anime_metadata(&media, self.anime_titles);
         // Another folder of the same show may have taken this one in.
         let series_id = blocking(lib, move |l| {
@@ -224,7 +282,48 @@ impl Scraper {
                 .copied()
                 .collect()
         };
-        let described = if local.absolute {
+        let described = if let Some(group) = local.episode_group.as_deref() {
+            let group = tmdb.episode_group(group, tmdb_id).await?;
+            if local.absolute {
+                let ordered: Vec<_> = group
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| e.season > 0)
+                    .map(|e| episode_metadata(&e))
+                    .collect();
+                blocking(lib, move |l| {
+                    let rows: Vec<_> = l
+                        .series_episodes(series_id)?
+                        .into_iter()
+                        .filter_map(|(id, season, episode)| {
+                            if !matches!(season, None | Some(1)) {
+                                return None;
+                            }
+                            let index = episode?.checked_sub(1)? as usize;
+                            Some((id, ordered.get(index)?.clone()))
+                        })
+                        .collect();
+                    l.apply_episode_metadata_by_id(&rows)
+                })
+                .await
+                .map_err(local_err)?
+            } else {
+                let mut episodes: Vec<_> = group
+                    .into_iter()
+                    .flatten()
+                    .map(|e| episode_metadata(&e))
+                    .collect();
+                if query.seasons.contains(&0)
+                    && listed.contains(&0)
+                    && !episodes.iter().any(|e| e.season == 0)
+                {
+                    episodes.extend(tmdb.season(tmdb_id, 0).await?.iter().map(episode_metadata));
+                }
+                blocking(lib, move |l| l.apply_episode_metadata(series_id, &episodes))
+                    .await
+                    .map_err(local_err)?
+            }
+        } else if local.absolute {
             self.describe_absolute(series_id, tmdb_id, &details.seasons)
                 .await?
         } else {
@@ -358,6 +457,15 @@ fn anime_status(status: &str) -> &str {
 pub fn anime_metadata(m: &Media, lang: TitleLanguage) -> SeriesMetadata {
     SeriesMetadata {
         anilist_id: Some(m.id),
+        alternate_titles: Some(
+            std::iter::once(&m.romaji)
+                .chain(m.english.iter())
+                .chain(m.native.iter())
+                .chain(m.synonyms.iter())
+                .filter(|title| !title.is_empty())
+                .cloned()
+                .collect(),
+        ),
         // "Little Witch Academia (TV)": AniList's way to tell it from the
         // film, which the series page doesn't need.
         title: Some(m.title(lang).trim_end_matches(" (TV)").to_owned()),
@@ -382,6 +490,16 @@ pub fn anime_metadata(m: &Media, lang: TitleLanguage) -> SeriesMetadata {
 pub fn show_metadata(d: &TvDetails) -> SeriesMetadata {
     SeriesMetadata {
         tmdb_id: Some(d.id),
+        cast: Some(
+            d.cast
+                .iter()
+                .map(|member| rpimc_library::CastEntry {
+                    name: member.name.clone(),
+                    character: (!member.character.is_empty()).then(|| member.character.clone()),
+                })
+                .collect(),
+        )
+        .filter(|cast: &Vec<_>| !cast.is_empty()),
         imdb_id: d.imdb_id.clone(),
         title: Some(d.name.clone()),
         original_title: Some(d.original_name.clone()).filter(|o| *o != d.name),

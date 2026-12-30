@@ -118,7 +118,8 @@ impl Scraper {
                 }
                 last_requeue = Some(tokio::time::Instant::now());
             }
-            let worked = self.batch(Queue::Films, "tmdb").await
+            let worked = self.batch(Queue::Films, "local").await
+                + self.batch(Queue::Films, "tmdb").await
                 + self.batch(Queue::Films, "omdb").await
                 + self.batch(Queue::Series, "local").await
                 + self.batch(Queue::Series, "anilist").await
@@ -135,10 +136,28 @@ impl Scraper {
     /// Runs due jobs for one provider; returns how many it handled.
     async fn batch(&mut self, queue: Queue, provider: &'static str) -> usize {
         let enabled = match provider {
-            "tmdb" => self.tmdb.is_some(),
-            "anilist" => self.anilist.is_some(),
+            "tmdb" => {
+                if let Some(p) = &self.tmdb {
+                    !p.is_paused().await
+                } else {
+                    false
+                }
+            }
+            "anilist" => {
+                if let Some(p) = &self.anilist {
+                    !p.is_paused().await
+                } else {
+                    false
+                }
+            }
             "local" => true,
-            _ => self.omdb.is_some(),
+            _ => {
+                if let Some(p) = &self.omdb {
+                    !p.is_paused().await
+                } else {
+                    false
+                }
+            }
         };
         if !enabled {
             return 0;
@@ -152,6 +171,7 @@ impl Scraper {
         let mut handled = 0;
         for job in jobs {
             let result = match (queue, provider) {
+                (Queue::Films, "local") => self.read_local_movie(job.movie_id).await,
                 (Queue::Films, "tmdb") => self.match_film(job.movie_id).await,
                 (Queue::Films, _) => self.fetch_ratings(job.movie_id).await,
                 (Queue::Series, "local") => self.read_local(job.movie_id).await,
@@ -258,6 +278,28 @@ impl Scraper {
     }
 
     /// NFO first, then TMDB: by id when known, else search and score.
+    async fn read_local_movie(&self, movie_id: i64) -> Result<(), ProviderError> {
+        blocking(&self.library, move |l| {
+            let query = l.match_query(movie_id)?;
+            if let Some(local) = query
+                .first_file
+                .as_deref()
+                .and_then(|path| read_nfo(l, path))
+            {
+                let id = l.apply_metadata(movie_id, &local_metadata(&local), Origin::Local)?;
+                if local.tmdb_id.is_some() || local.imdb_id.is_some() {
+                    l.enqueue(id, "tmdb")?;
+                }
+                if local.imdb_id.is_some() {
+                    l.enqueue(id, "omdb")?;
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| ProviderError::Bad(format!("library: {e:#}")))
+    }
+
     async fn match_film(&self, movie_id: i64) -> Result<(), ProviderError> {
         let Some(tmdb) = &self.tmdb else {
             return Ok(());
@@ -399,6 +441,13 @@ impl Scraper {
         let Some(imdb) = query.imdb_id else {
             return Ok(());
         };
+        let limit = omdb.daily_limit;
+        if let Some(retry_after) = blocking(lib, move |l| l.reserve_omdb_request(limit))
+            .await
+            .map_err(|e| ProviderError::Transport(format!("library: {e:#}")))?
+        {
+            return Err(omdb.pause_for_quota(Duration::from_secs(retry_after)).await);
+        }
         let ratings: Vec<RatingEntry> = omdb
             .ratings(&imdb)
             .await?
@@ -420,14 +469,27 @@ impl Scraper {
 /// the library's `Vfs`, so it works on a share a phone reads itself.
 fn read_nfo(lib: &Library, video: &Path) -> Option<LocalMovie> {
     let vfs = lib.vfs();
-    let (path, bytes) = nfo_candidates(video)
-        .into_iter()
-        .find_map(|p| vfs.read(&p).ok().map(|b| (p, b)))?;
-    let parsed = parse_movie_nfo(&String::from_utf8_lossy(&bytes));
-    if parsed.is_none() {
-        warn!(nfo = %path.display(), "ignoring an NFO that does not parse");
+    let parsed = nfo_candidates(video).into_iter().find_map(|path| {
+        let bytes = vfs.read(&path).ok()?;
+        let parsed = parse_movie_nfo(&String::from_utf8_lossy(&bytes));
+        if parsed.is_none() {
+            warn!(nfo = %path.display(), "ignoring an NFO that does not parse");
+        }
+        parsed
+    });
+    let tags = video
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|folder| folder.to_str())
+        .map(rpimc_scrape::local_series::folder_tags)
+        .unwrap_or_default();
+    if parsed.is_none() && tags.tmdb_id.is_none() && tags.imdb_id.is_none() {
+        return None;
     }
-    parsed
+    let mut local = parsed.unwrap_or_default();
+    local.tmdb_id = local.tmdb_id.or(tags.tmdb_id);
+    local.imdb_id = local.imdb_id.or(tags.imdb_id);
+    Some(local)
 }
 
 /// Where a film's NFO may be, in order (as `rpimc_scrape::nfo::find_movie_nfo`).
@@ -725,6 +787,24 @@ mod tests {
             }
         }
         assert_eq!(problem.as_deref(), Some("TMDB refused the API key"));
+
+        // Restarting rebuilds the client with the saved key. The same queue
+        // entry can then match without rescanning or adding the film again.
+        let replacement = Arc::new(FakeTmdb {
+            search: FOUND,
+            status: 200,
+            asked: Default::default(),
+        });
+        s.scraper.http = replacement.clone();
+        s.scraper.tmdb = Some(Arc::new(Tmdb::new(
+            replacement,
+            "replacement",
+            "en-US",
+            "US",
+        )));
+        assert_eq!(s.scraper.batch(Queue::Films, "tmdb").await, 1);
+        assert_eq!(s.library.pending_jobs("tmdb").unwrap(), 0);
+        assert_eq!(s.library.movies().unwrap()[0].match_state, "matched");
     }
 
     /// A shows and an anime source beside the films, scanned.

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Request {
     /// May carry a credential in its query (OMDb, a TMDB v3 key): log only
     /// [`redact`]ed copies.
@@ -19,6 +19,15 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     /// A JSON body makes this a POST (AniList's GraphQL); None is a GET.
     pub body: Option<String>,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("url", &redact(&self.url))
+            .field("method", &if self.body.is_some() { "POST" } else { "GET" })
+            .finish()
+    }
 }
 
 impl Request {
@@ -129,6 +138,8 @@ pub fn redact(url: &str) -> String {
 struct Fixture {
     url: String,
     status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_after: Option<u64>,
     body: serde_json::Value,
 }
 
@@ -221,7 +232,7 @@ impl Http for Replay {
             };
             Ok(Response {
                 status: fixture.status,
-                retry_after: None,
+                retry_after: fixture.retry_after,
                 body,
             })
         })
@@ -254,6 +265,7 @@ impl Http for Record {
                 let fixture = Fixture {
                     url: redact(&url),
                     status: res.status,
+                    retry_after: res.retry_after,
                     body,
                 };
                 let path = self.dir.join(name);
@@ -285,6 +297,10 @@ mod tests {
             "https://api.themoviedb.org/3/movie/949?api_key=REDACTED&language=en-US"
         );
         assert_eq!(redact("https://example.com/a"), "https://example.com/a");
+        let mut req = Request::get("https://example.com/?api_key=secret-query");
+        req.headers
+            .push(("authorization".into(), "Bearer secret-header".into()));
+        assert!(!format!("{req:?}").contains("secret-"));
     }
 
     #[test]

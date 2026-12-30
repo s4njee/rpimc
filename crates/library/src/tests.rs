@@ -449,6 +449,7 @@ fn sources_dropped_from_the_config_stop_being_scanned() {
 
 #[test]
 fn mount_points_are_detected() {
+    #[cfg(target_os = "linux")]
     assert!(is_mount_point(Path::new("/proc")));
     assert!(!is_mount_point(
         &std::env::temp_dir().join("rpimc-not-a-mount")
@@ -583,6 +584,27 @@ fn anime_counts_absolutely_and_tracks_progress() {
             .last_played
             .is_some()
     );
+
+    let id = d.seasons[0].episodes[1].id;
+    f.lib
+        .apply_local_episode(id, Some("Owner title"), None, None)
+        .unwrap();
+    f.lib
+        .apply_episode_metadata_by_id(&[(
+            id,
+            EpisodeMetadata {
+                title: Some("Provider title".into()),
+                overview: Some("Provider plot".into()),
+                still_url: Some("/old-still.jpg".into()),
+                ..Default::default()
+            },
+        )])
+        .unwrap();
+    f.lib.replace_anime_episode_metadata(&[], &[id]).unwrap();
+    let updated = f.lib.series_detail(cards[0].id).unwrap().unwrap();
+    let episode = &updated.seasons[0].episodes[1];
+    assert_eq!(episode.title.as_deref(), Some("Owner title"));
+    assert!(episode.overview.is_none() && !episode.has_still);
 }
 
 #[test]
@@ -1049,4 +1071,121 @@ fn scans_through_a_remote_vfs() {
         .remove(0);
     assert!(gone.scan(&s, |_| {}).is_err());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_episode_file_links_and_watches_the_range_once() {
+    let (f, tv) = series_fixture("ranges", SourceKind::Shows);
+    let root = Path::new(&tv.path);
+    touch(&root.join("A Show/Season 1/A Show S01E01E02.mkv"), b"range");
+    touch(&root.join("A Show/Season 1/A Show S01E03.mkv"), b"next");
+    f.lib.scan(&tv, |_| {}).unwrap();
+    let series = f
+        .lib
+        .series_cards(SourceKind::Shows)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let detail = f.lib.series_detail(series.id).unwrap().unwrap();
+    let episodes = &detail.seasons[0].episodes;
+    assert_eq!(
+        episodes.iter().map(|e| e.episode).collect::<Vec<_>>(),
+        [Some(1), Some(2), Some(3)]
+    );
+    let first = f.lib.item_files(Item::Episode(episodes[0].id)).unwrap()[0].id;
+    assert_eq!(
+        f.lib.item_files(Item::Episode(episodes[1].id)).unwrap()[0].id,
+        first
+    );
+    assert_eq!(
+        f.lib.episode_after(episodes[0].id, first).unwrap(),
+        Some(episodes[2].id)
+    );
+    f.lib.set_episode_file_watched(first).unwrap();
+    let detail = f.lib.series_detail(series.id).unwrap().unwrap();
+    assert_eq!(
+        detail.seasons[0]
+            .episodes
+            .iter()
+            .map(|e| e.watched)
+            .collect::<Vec<_>>(),
+        [true, true, false]
+    );
+}
+
+#[test]
+fn distinct_series_json_ids_split_same_title_and_survive_a_rename() {
+    let (f, tv) = series_fixture("stable-ids", SourceKind::Shows);
+    let root = Path::new(&tv.path);
+    let a = root.join("A Show (2010)");
+    let b = root.join("A Show (2020)");
+    touch(&a.join("A Show S01E01.mkv"), b"a");
+    touch(&b.join("A Show S01E01.mkv"), b"b");
+    touch(&a.join("series.json"), br#"{"id":"owner:a"}"#);
+    touch(&b.join("series.json"), br#"{"id":"owner:b"}"#);
+    f.lib.scan(&tv, |_| {}).unwrap();
+    let cards = f.lib.series_cards(SourceKind::Shows).unwrap();
+    assert_eq!(cards.len(), 2);
+    let original_id = cards
+        .iter()
+        .find(|card| card.year == Some(2010))
+        .unwrap()
+        .id;
+    std::fs::rename(&a, root.join("New Folder Name")).unwrap();
+    f.lib.scan(&tv, |_| {}).unwrap();
+    let renamed = f.lib.series_detail(original_id).unwrap().unwrap();
+    assert!(
+        f.lib
+            .item_files(Item::Episode(renamed.seasons[0].episodes[0].id))
+            .unwrap()[0]
+            .path
+            .contains("New Folder Name")
+    );
+}
+
+#[test]
+fn invalidated_share_snapshot_rolls_back_matches_and_progress() {
+    use std::cell::Cell;
+
+    let f = fixture("share-snapshot");
+    let movie = f.movies_dir().join("Heat (1995).mkv");
+    touch(&movie, b"heat");
+    f.scan();
+    let id = f.lib.movies().unwrap()[0].id;
+    f.lib
+        .apply_metadata(id, &heat_meta(), Origin::Local)
+        .unwrap();
+    f.lib.set_manual_match(id, 10456).unwrap();
+    f.lib.save_progress(id, 420.0, Some(10_000.0)).unwrap();
+
+    let mount = f.movies_dir();
+    f.lib.remember_network_mount(f.source.id, &mount).unwrap();
+    let source = f.lib.sources().unwrap().remove(0);
+    assert_eq!(source.network_mount.as_deref(), Some(mount.as_path()));
+
+    fs::remove_file(&movie).unwrap();
+    let snapshot = f.lib.prepare_scan(&source, |_| {}, true, || true).unwrap();
+    let calls = Cell::new(0);
+    assert!(
+        f.lib
+            .commit_scan(snapshot, || {
+                calls.set(calls.get() + 1);
+                calls.get() == 1
+            })
+            .is_err()
+    );
+    assert_eq!(calls.get(), 2, "invalidate at the end of the transaction");
+    let card = &f.lib.movies().unwrap()[0];
+    assert_eq!((card.id, card.match_state.as_str()), (id, "manual"));
+    assert_eq!(f.lib.playstate(id).unwrap().position_s, 420.0);
+    assert_eq!(f.lib.movie_files(id).unwrap().len(), 1);
+
+    touch(&movie, b"heat");
+    let snapshot = f.lib.prepare_scan(&source, |_| {}, true, || true).unwrap();
+    let stats = f.lib.commit_scan(snapshot, || true).unwrap();
+    assert_eq!(
+        (stats.new, stats.missing, f.lib.movies().unwrap().len()),
+        (0, 0, 1)
+    );
+    assert_eq!(f.lib.playstate(id).unwrap().position_s, 420.0);
 }

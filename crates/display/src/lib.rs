@@ -8,8 +8,10 @@
 
 mod cage;
 mod drm_master;
+mod process;
 mod supervisor;
 
 pub use cage::CageConfig;
 pub use drm_master::{card_for_connector, display_free, set_max_bpc, wait_display_free};
-pub use supervisor::{DisplayMode, Supervisor};
+pub use process::ChildGroup;
+pub use supervisor::{DisplayMode, PendingDisplay, Supervisor};
