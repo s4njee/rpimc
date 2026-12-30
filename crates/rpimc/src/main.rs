@@ -301,6 +301,7 @@ async fn start(
         recent_errors,
         settings: Some(settings),
         games: config.games.clone(),
+        streetlight: config.streetlight.clone(),
     };
     let state = AppState::new(host, mode, services);
     let app = rpimc_server::router(state.clone(), &config.server.web_dir);

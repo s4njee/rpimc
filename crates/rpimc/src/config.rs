@@ -7,6 +7,7 @@ use rpimc_library::SourceConfig;
 use rpimc_player::PlayerConfig;
 use rpimc_scrape::anilist::TitleLanguage;
 use rpimc_server::GamesConfig;
+use rpimc_server::StreetlightConfig;
 use serde::Deserialize;
 
 /// `~/.config/rpimc/config.toml`. Every key has a default, so the file is
@@ -21,6 +22,7 @@ pub struct Config {
     pub scrape: ScrapeConfig,
     pub shares: SharesConfig,
     pub games: GamesConfig,
+    pub streetlight: StreetlightConfig,
 }
 
 /// Network shares found by zeroconf (plan.md L1.2).
