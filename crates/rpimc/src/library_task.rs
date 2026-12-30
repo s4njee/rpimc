@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecursiveMode, Watcher};
 use rpimc_library::network::{self, Access, Mount, MountTable};
@@ -146,6 +146,10 @@ struct StalledWalk {
     rescan_pending: bool,
 }
 
+/// A walk without a new entry for this long has stalled. Its total time is
+/// free: a big library over Wi-Fi takes minutes.
+const WALK_STALL: Duration = Duration::from_secs(110);
+
 async fn scan_lane(work: Work, wake: Arc<Notify>, remote: bool) {
     let probe = Arc::new(Notify::new());
     let probe_worker = tokio::spawn(probe_lane(work.clone(), probe.clone(), remote));
@@ -195,6 +199,7 @@ async fn scan_lane(work: Work, wake: Arc<Notify>, remote: bool) {
                         mount = resolved;
                     }
                     if let Some(mount) = mount {
+                        player_state(&mut work.playing.clone(), false).await;
                         scan(&work, &source, Some(mount), &mut stalled).await;
                     } else {
                         update_health(&work, source.id, "unreachable").await;
@@ -270,6 +275,7 @@ async fn scan(work: &Work, source: &Source, mount: Option<Mount>, stalled: &mut 
         source: source.name.clone(),
         visited: 0,
     });
+    let on_share = mount.clone();
     let result = scan_snapshot(work, source, mount, stalled, key).await;
     match result {
         Ok(stats) => {
@@ -281,7 +287,20 @@ async fn scan(work: &Work, source: &Source, mount: Option<Mount>, stalled: &mut 
         }
         Err(error) => {
             warn!(source = %source.name, error = %format!("{error:#}"), "scan failed");
-            update_health(work, source.id, "unreachable").await;
+            // The listing is kept, so a share that still answers stays usable.
+            let answers = match &on_share {
+                Some(mount) => {
+                    let root = Path::new(&source.path);
+                    mount.is_current(root) && share_answers(root).await.is_ok()
+                }
+                None => false,
+            };
+            let health = match source.health.as_str() {
+                "ok" if answers => "ok",
+                "empty" if answers => "empty",
+                _ => "unreachable",
+            };
+            update_health(work, source.id, health).await;
         }
     }
 }
@@ -297,7 +316,7 @@ async fn scan_snapshot(
     let current = || scan_root_unchanged(source, mount.as_ref());
     if mount.is_some() {
         anyhow::ensure!(current(), "share mount changed");
-        network::check_root(root).await?;
+        share_answers(root).await?;
         anyhow::ensure!(current(), "share mount changed");
     }
 
@@ -307,6 +326,16 @@ async fn scan_snapshot(
     let active = Arc::new(AtomicBool::new(true));
     let active_worker = active.clone();
     let remote = mount.is_some();
+    // Dropped with this scan, at shutdown too: a walk must not outlive it.
+    let _cancel = CancelOnDrop(active.clone());
+    let started = Instant::now();
+    let moved = Arc::new(AtomicU64::new(0));
+    let gate = WalkGate {
+        active: active.clone(),
+        started,
+        moved: moved.clone(),
+        playing: remote.then(|| work.playing.clone()),
+    };
     if !remote {
         anyhow::ensure!(current(), "source became a share");
     }
@@ -328,15 +357,14 @@ async fn scan_snapshot(
                 }
             },
             remote,
-            || active_worker.load(Ordering::Relaxed),
+            || gate.go_on(),
         )?;
         Ok((snapshot, pin))
     });
-    let seconds = if remote { 110 } else { 600 };
     let result = tokio::select! {
         result = &mut worker => Ok(result??),
-        _ = tokio::time::sleep(Duration::from_secs(seconds)) => Err(anyhow::anyhow!("scan timed out")),
-        error = monitor_mount(root, mount.as_ref()), if remote => Err(error),
+        _ = walk_stalled(started, &moved) => Err(anyhow::anyhow!("scan timed out")),
+        error = monitor_mount(root, mount.as_ref(), work.playing.clone()), if remote => Err(error),
     };
     let (prepared, pin) = match result {
         Ok(snapshot) => snapshot,
@@ -355,7 +383,7 @@ async fn scan_snapshot(
 
     if remote {
         anyhow::ensure!(current(), "share mount changed");
-        network::check_root(root).await?;
+        share_answers(root).await?;
     }
     let lib = work.library.clone();
     let source = source.clone();
@@ -366,8 +394,71 @@ async fn scan_snapshot(
     .await?
 }
 
+/// Asked before every entry of a walk.
+struct WalkGate {
+    active: Arc<AtomicBool>,
+    started: Instant,
+    moved: Arc<AtomicU64>,
+    /// Set for shares: the walk holds while a film plays.
+    playing: Option<watch::Receiver<PlayerStatus>>,
+}
+
+impl WalkGate {
+    /// Blocks its (walker) thread while the walk is held. False: cancelled.
+    fn go_on(&self) -> bool {
+        loop {
+            self.moved
+                .store(self.started.elapsed().as_secs(), Ordering::Relaxed);
+            if !self.active.load(Ordering::Relaxed) {
+                return false;
+            }
+            match &self.playing {
+                Some(playing) if playing.borrow().state != PlayerState::Idle => {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                _ => return true,
+            }
+        }
+    }
+}
+
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Resolves when the walk has visited nothing for [`WALK_STALL`]. `moved` is
+/// the second, counted from `started`, of its last entry.
+async fn walk_stalled(started: Instant, moved: &AtomicU64) {
+    loop {
+        let last = Duration::from_secs(moved.load(Ordering::Relaxed));
+        let left = (last + WALK_STALL).saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return;
+        }
+        tokio::time::sleep(left).await;
+    }
+}
+
+/// One slow answer over a busy Wi-Fi link is not a dead share.
+async fn share_answers(root: &Path) -> anyhow::Result<()> {
+    for _ in 0..2 {
+        if network::check_root(root).await.is_ok() {
+            return Ok(());
+        }
+    }
+    network::check_root(root).await
+}
+
 /// Detect a detach promptly and check the transport during long walks.
-async fn monitor_mount(root: &Path, mount: Option<&Mount>) -> anyhow::Error {
+async fn monitor_mount(
+    root: &Path,
+    mount: Option<&Mount>,
+    playing: watch::Receiver<PlayerStatus>,
+) -> anyhow::Error {
     let mount = mount.expect("remote scans have a mount");
     let mut ticks = tokio::time::interval(Duration::from_secs(1));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -377,8 +468,11 @@ async fn monitor_mount(root: &Path, mount: Option<&Mount>) -> anyhow::Error {
         if !mount.is_current(root) {
             return anyhow::anyhow!("share mount changed");
         }
-        if checked.elapsed() >= Duration::from_secs(10) {
-            if let Err(error) = network::check_root(root).await {
+        // A film can fill a slow link; the player watches the share then.
+        if playing.borrow().state == PlayerState::Idle
+            && checked.elapsed() >= Duration::from_secs(10)
+        {
+            if let Err(error) = share_answers(root).await {
                 return error;
             }
             checked = tokio::time::Instant::now();
@@ -566,5 +660,52 @@ mod tests {
             .unwrap();
         assert_eq!(runs(), 2);
         assert!(library.unprobed(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_share_walk_holds_for_playback_and_can_be_cancelled() {
+        let (status, playing) = watch::channel(PlayerStatus::idle());
+        let play = |state| {
+            status.send_replace(PlayerStatus {
+                state,
+                ..PlayerStatus::idle()
+            })
+        };
+        let gate = WalkGate {
+            active: Arc::new(AtomicBool::new(true)),
+            started: Instant::now(),
+            moved: Arc::default(),
+            playing: Some(playing),
+        };
+        assert!(gate.go_on());
+        for (resume, cancel) in [(true, false), (false, true)] {
+            play(PlayerState::Paused);
+            std::thread::scope(|scope| {
+                let walk = scope.spawn(|| gate.go_on());
+                std::thread::sleep(Duration::from_millis(400));
+                assert!(!walk.is_finished(), "held");
+                if cancel {
+                    gate.active.store(false, Ordering::Relaxed);
+                } else {
+                    play(PlayerState::Idle);
+                }
+                assert_eq!(walk.join().unwrap(), resume);
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_walk_without_progress_stalls() {
+        let (started, moved) = (Instant::now(), AtomicU64::new(0));
+        // Far in the future: the walk is still moving.
+        moved.store(3600, Ordering::Relaxed);
+        let moving =
+            tokio::time::timeout(Duration::from_millis(50), walk_stalled(started, &moved)).await;
+        assert!(moving.is_err());
+        let Some(old) = started.checked_sub(WALK_STALL) else {
+            return;
+        };
+        moved.store(0, Ordering::Relaxed);
+        walk_stalled(old, &moved).await;
     }
 }

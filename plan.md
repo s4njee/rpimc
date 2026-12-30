@@ -963,3 +963,12 @@ freya was on Wi-Fi (28–36 Mbit/s). No decode drops in H.264 8- and 10-bit
 - The TV listed PQ but not BT.2020 (HDMI UHD Color off), and mpv then sent HDR
   frames unmarked. HDR uses the handoff only when the EDID offers both, and is
   tone-mapped to SDR in cage otherwise. 4K tone mapping is still to measure.
+
+Second run, same day: 1080p had no pauses over Wi-Fi with the probes held, and
+10-bit anime started in 2.2–2.6 s. Tone mapping 4K HDR with `gpu-next` dropped
+993 of 1,446 frames at 4K, 301 of 444 at 1080p; `--vo=gpu --profile=fast` at
+1080p dropped none (18 s). So:
+
+- Tone-mapped films use `--vo=gpu --profile=fast` and a 1080p mode.
+- A share's scan fails after 110 s without a new entry, not 110 s in all; it
+  holds while a film plays; and a share that still answers keeps its health.
