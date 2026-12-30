@@ -11,6 +11,7 @@ mod ipc;
 mod route;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -289,6 +290,8 @@ struct Started {
     modes: Vec<OutputMode>,
 }
 
+static PLAYERS: AtomicU32 = AtomicU32::new(0);
+
 impl Player {
     pub fn new(
         config: PlayerConfig,
@@ -312,7 +315,12 @@ impl Player {
                 #[cfg(target_os = "linux")]
                 pads: Default::default(),
                 playback: Mutex::default(),
-                socket: runtime.join(format!("rpimc-mpv-{}.sock", std::process::id())),
+                // Unique per player: tests run several in one process.
+                socket: runtime.join(format!(
+                    "rpimc-mpv-{}-{}.sock",
+                    std::process::id(),
+                    PLAYERS.fetch_add(1, Ordering::Relaxed)
+                )),
             }),
         };
         #[cfg(target_os = "linux")]
