@@ -11,8 +11,9 @@ use std::time::Duration;
 use notify::{EventKind, RecursiveMode, Watcher};
 use rpimc_library::network::{self, Access, Mount, MountTable};
 use rpimc_library::{Library, PreparedScan, Source};
+use rpimc_player::{PlayerState, PlayerStatus};
 use rpimc_server::Event;
-use tokio::sync::{Notify, Semaphore, broadcast, mpsc};
+use tokio::sync::{Notify, Semaphore, broadcast, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::{info, warn};
 
@@ -23,6 +24,9 @@ pub struct Task {
     pub every: Duration,
     pub probe_jobs: usize,
     pub ffprobe: String,
+    /// Probes wait while something plays: over a slow share they would take
+    /// the bandwidth the film needs.
+    pub playing: watch::Receiver<PlayerStatus>,
     /// Tells the scraper new films may be waiting.
     pub scrape_wake: Arc<tokio::sync::Notify>,
 }
@@ -34,6 +38,7 @@ struct Work {
     probe_jobs: usize,
     probe_slots: Arc<Semaphore>,
     ffprobe: String,
+    playing: watch::Receiver<PlayerStatus>,
     scrape_wake: Arc<Notify>,
 }
 
@@ -45,6 +50,7 @@ pub async fn run(mut task: Task) {
         probe_jobs,
         probe_slots: Arc::new(Semaphore::new(probe_jobs)),
         ffprobe: task.ffprobe,
+        playing: task.playing,
         scrape_wake: task.scrape_wake,
     };
     tokio::spawn(sweep_art(work.library.clone()));
@@ -412,9 +418,21 @@ async fn probe_lane(work: Work, wake: Arc<Notify>, remote: bool) {
     }
 }
 
+/// Waits until the player is active (or idle). False once it is gone.
+async fn player_state(playing: &mut watch::Receiver<PlayerStatus>, active: bool) -> bool {
+    playing
+        .wait_for(|status| (status.state != PlayerState::Idle) == active)
+        .await
+        .is_ok()
+}
+
 async fn probe_source(work: &Work, source: &Source, mount: Option<&Mount>) {
     let root = Path::new(&source.path);
+    let mut playing = work.playing.clone();
     loop {
+        if !player_state(&mut playing, false).await {
+            return;
+        }
         let lib = work.library.clone();
         let id = source.id;
         let limit = if mount.is_some() {
@@ -440,7 +458,14 @@ async fn probe_source(work: &Work, source: &Source, mount: Option<&Mount>) {
                 (file_id, path, result)
             });
         }
-        while let Some(result) = jobs.join_next().await {
+        loop {
+            let result = tokio::select! {
+                result = jobs.join_next() => result,
+                // Dropping the jobs stops their ffprobe; the files stay
+                // unprobed and come round again.
+                true = player_state(&mut playing, true) => break,
+            };
+            let Some(result) = result else { break };
             let Ok((file_id, path, result)) = result else {
                 continue;
             };
@@ -461,5 +486,85 @@ async fn probe_source(work: &Work, source: &Source, mount: Option<&Mount>) {
             .await;
         }
         let _ = work.events.send(Event::Library);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use rpimc_library::{SourceConfig, SourceKind};
+
+    use super::*;
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{what}");
+    }
+
+    #[tokio::test]
+    async fn probes_stop_for_playback_and_resume_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let films = root.join("films");
+        std::fs::create_dir(&films).unwrap();
+        std::fs::write(films.join("Example (2026).mkv"), b"fixture").unwrap();
+        let ffprobe = root.join("ffprobe");
+        std::fs::write(
+            &ffprobe,
+            "#!/bin/sh\ncd \"${0%/*}\"; echo x >> runs\n\
+             [ -e slow ] && exec sleep 20\necho '{\"streams\":[],\"format\":{}}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(root.join("slow"), b"").unwrap();
+
+        let library = Arc::new(Library::open_in_memory(root.join("art")).unwrap());
+        let source = library
+            .sync_sources(&[SourceConfig {
+                name: "Films".into(),
+                path: films,
+                kind: SourceKind::Movies,
+            }])
+            .unwrap()
+            .remove(0);
+        library.scan(&source, |_| {}).unwrap();
+        library.set_source_health(source.id, "ok").unwrap();
+        let (status, playing) = watch::channel(PlayerStatus::idle());
+        let work = Work {
+            library: library.clone(),
+            events: broadcast::channel(8).0,
+            probe_jobs: 1,
+            probe_slots: Arc::new(Semaphore::new(1)),
+            ffprobe: ffprobe.to_string_lossy().into_owned(),
+            playing,
+            scrape_wake: Arc::new(Notify::new()),
+        };
+        let task = tokio::spawn(async move { probe_source(&work, &source, None).await });
+        let runs = || std::fs::read_to_string(root.join("runs")).map_or(0, |r| r.lines().count());
+
+        until("the first probe starts", || runs() == 1).await;
+        std::fs::remove_file(root.join("slow")).unwrap();
+        status.send_replace(PlayerStatus {
+            state: PlayerState::Playing,
+            ..PlayerStatus::idle()
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(runs(), 1, "no probe while playing");
+        assert_eq!(library.unprobed(10).unwrap().len(), 1);
+
+        // Well before the first ffprobe's 20 s are over.
+        status.send_replace(PlayerStatus::idle());
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("probing resumes")
+            .unwrap();
+        assert_eq!(runs(), 2);
+        assert!(library.unprobed(10).unwrap().is_empty());
     }
 }
