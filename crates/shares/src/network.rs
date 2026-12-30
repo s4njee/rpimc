@@ -142,6 +142,13 @@ impl Network {
         self.helper.is_none() || self.mounted().contains(&self.mount_point(share))
     }
 
+    /// Names the mount a share has now; a new mount in the same place has
+    /// another. None while it isn't mounted.
+    pub fn mount_id(&self, share: &Share) -> Option<u64> {
+        let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        mount_id(&info, &self.mount_point(share))
+    }
+
     /// Mounts a share unless it already is, and returns where.
     pub async fn mount(&self, share: &Share) -> Result<PathBuf, String> {
         let target = self.mount_point(share);
@@ -246,6 +253,15 @@ async fn moved(share: &Share, target: &Path) -> bool {
             .is_none()
 }
 
+fn mount_id(mountinfo: &str, target: &Path) -> Option<u64> {
+    // The last one listed is on top.
+    mountinfo.lines().rev().find_map(|line| {
+        let mut fields = line.split(' ');
+        let id = fields.next()?.parse().ok()?;
+        (Path::new(fields.nth(3)?) == target).then_some(id)
+    })
+}
+
 /// The `addr=` of the NFS or SMB mount at `target`.
 fn mounted_address(mountinfo: &str, target: &Path) -> Option<Ipv4Addr> {
     mountinfo.lines().rev().find_map(|line| {
@@ -332,6 +348,9 @@ mod tests {
             Some(Ipv4Addr::new(192, 168, 1, 217))
         );
         assert_eq!(at("/"), None);
+        let id = |target| mount_id(info, Path::new(target));
+        assert_eq!(id("/media/rpimc/freya-local/movies"), Some(90));
+        assert_eq!(id("/media/rpimc/freya-local/tv"), None);
         assert_eq!(at("/media/rpimc/freya-local/tv"), None);
     }
 
